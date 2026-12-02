@@ -29,7 +29,7 @@ const TARGET_FIELDS = [
   "oddLeaves",
 ];
 
-// Small per-state samples are marked explicitly in the finish matrix.
+// Small reachable-score samples are marked on the all-outcomes estimate.
 export const MIN_ROUTE_SAMPLES = 20;
 
 const isFiniteNumber = (value) =>
@@ -209,6 +209,45 @@ const FINISHABLE_SCORES = new Set([
   50,
 ]);
 
+/**
+ * Compare fixed inside-single paths using the recorded evidence at each
+ * remainder. A double sends its inside single to half the score (25 for
+ * bull); S1 brings an odd remainder back to the next lower double.
+ * These are per-score observations, not attempts inferred from aim.
+ */
+export function inspectCheckoutRoutes(model, scores) {
+  const states = new Map(model.states.map((state) => [state.score, state]));
+  const targets = new Map(model.targets.map((target) => [target.score, target]));
+  return scores.map((leave) => {
+    const steps = [];
+    const pooled = { scores: [], sampled: 0, hits: 0, darts: 0 };
+    for (let score = leave; score > 1;) {
+      const state = states.get(score);
+      const darts = state?.observations ?? 0;
+      if (FINISHABLE_SCORES.has(score)) {
+        const next = score / 2;
+        const hits = state?.outcomes.find((outcome) => outcome.to === 0)?.count ?? 0;
+        const inside = targets.get(score).insideSingles;
+        steps.push({ kind: "double", score, next, hits, darts, inside });
+        if (pooled.scores.length < 3) {
+          pooled.scores.push(score);
+          if (darts) pooled.sampled++;
+          pooled.hits += hits;
+          pooled.darts += darts;
+        }
+        score = next;
+      } else {
+        const next = score - 1;
+        const hits = state?.outcomes.find((outcome) => outcome.to === next)?.count ?? 0;
+        const busts = state?.outcomes.find((outcome) => outcome.bust)?.count ?? 0;
+        steps.push({ kind: "setup", score, next, hits, darts, busts });
+        score = next;
+      }
+    }
+    return { steps, pooled };
+  });
+}
+
 // Outcome probabilities are count/observations ratios, so their pooled sum
 // can deviate from 1 by a few float ulps; anything larger is malformed.
 const PROBABILITY_TOLERANCE = 1e-9;
@@ -234,7 +273,7 @@ const PROBABILITY_TOLERANCE = 1e-9;
  * a fabricated finite number. `minSamples` keeps the smallest reachable
  * state sample so sparse data stays visible without erasing the result.
  */
-export function estimateRouteEfficiencies(model) {
+export function estimateRouteEfficiencies(model, selectedScores) {
   const stateMap = new Map();
   const stateList = Array.isArray(model?.states) ? model.states : [];
   for (const state of stateList) {
@@ -480,9 +519,9 @@ export function estimateRouteEfficiencies(model) {
     return result;
   }
 
-  const targets = Array.isArray(model?.targets) ? model.targets : [];
-  return targets.map((target) => {
-    const score = target?.score;
+  const scores = selectedScores ??
+    (Array.isArray(model?.targets) ? model.targets.map((target) => target?.score) : []);
+  return scores.map((score) => {
     if (!Number.isInteger(score) || score < 2 || score > 60)
       return {
         score: score ?? null,

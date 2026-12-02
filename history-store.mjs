@@ -5,8 +5,9 @@
 export const NORMALIZATION_VERSION = 1;
 
 const DB_NAME = "autodarts-normalized-history";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE = "matches";
+const INDEX = "match-index";
 
 // Only stable, completed matches may persist: a parseable finishedAt string.
 const isCompleted = (finishedAt) =>
@@ -71,6 +72,8 @@ export function createHistoryStore(indexedDBFactory = globalThis.indexedDB) {
               keyPath: ["userId", "matchId"],
             }).createIndex("userId", "userId", { unique: false });
           }
+          if (!db.objectStoreNames.contains(INDEX))
+            db.createObjectStore(INDEX, { keyPath: "userId" });
         };
         request.onsuccess = () => {
           database = request.result;
@@ -150,6 +153,27 @@ export function createHistoryStore(indexedDBFactory = globalThis.indexedDB) {
       });
     },
 
+    getIndex(userId) {
+      return enqueue(async () => {
+        const db = await open();
+        const record = await requestResult(
+          db.transaction(INDEX, "readonly").objectStore(INDEX).get(userId),
+        );
+        return record?.schemaVersion === NORMALIZATION_VERSION ? record.index : null;
+      });
+    },
+
+    putIndex(userId, index, captured = generation) {
+      return enqueue(async () => {
+        if (captured !== generation) return false;
+        const db = await open();
+        const transaction = db.transaction(INDEX, "readwrite");
+        transaction.objectStore(INDEX).put({ userId, schemaVersion: NORMALIZATION_VERSION, index });
+        await transactionDone(transaction);
+        return true;
+      });
+    },
+
     summary(userId) {
       if (!isId(userId))
         return Promise.resolve({ matches: 0, legs: 0, updatedAt: null });
@@ -179,8 +203,9 @@ export function createHistoryStore(indexedDBFactory = globalThis.indexedDB) {
       generation += 1;
       return enqueue(async () => {
         const db = await open();
-        const transaction = db.transaction(STORE, "readwrite");
+        const transaction = db.transaction([STORE, INDEX], "readwrite");
         transaction.objectStore(STORE).clear();
+        transaction.objectStore(INDEX).clear();
         await transactionDone(transaction);
       });
     },

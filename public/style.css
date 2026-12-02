@@ -1889,8 +1889,20 @@ html {
   padding: 18px 23px 0;
   font-size: 11px;
 }
-.route-comparison .notice {
+.route-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
   margin-top: 14px;
+}
+.route-controls label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+}
+.route-controls select {
+  width: 100%;
+  min-width: 0;
 }
 .route-panel .table-scroll {
   /* Keep absolute screen-reader captions inside the scroll container. */
@@ -1907,66 +1919,59 @@ html {
   font-size: 11px;
   color: var(--muted);
 }
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .route-matrix {
-  min-width: 760px;
+  table-layout: fixed;
+  white-space: normal;
 }
-.route-matrix th[scope="row"] {
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  background: var(--surface);
+.route-matrix thead th:first-child {
+  width: 22%;
 }
-.route-cell {
-  text-align: center;
-  font-variant-numeric: tabular-nums;
+.route-matrix th,
+.route-matrix td {
+  vertical-align: top;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-.route-cell small,
-.route-matrix td > small {
+.route-matrix td b {
+  font-size: 12px;
+  color: var(--ink);
+}
+.route-matrix td > div {
+  margin-top: 3px;
+}
+.route-matrix td small {
   display: block;
   color: var(--muted);
+  font-size: 10px;
 }
-.route-known {
-  background: color-mix(in srgb, var(--lime) var(--heat), transparent);
+.route-matrix .route-rate {
+  font-size: 15px;
+  color: var(--green);
 }
-.route-sparse {
-  outline: 1px dotted var(--muted);
-  outline-offset: -4px;
-}
-.route-missing,
-.route-closed {
-  background: repeating-linear-gradient(135deg, transparent 0 6px, var(--line) 6px 7px);
+.route-why {
+  margin-top: 5px;
+  color: #526c49;
 }
 .route-why summary {
   cursor: pointer;
-  color: var(--muted);
 }
-.route-why details[open] summary {
-  margin-bottom: 6px;
+.route-why ul {
+  padding-inline-start: 15px;
 }
-.route-details {
-  min-width: 340px;
-  padding: 4px 0;
-  text-align: left;
-  font-weight: normal;
-}
-.route-details table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-.route-details th,
-.route-details td {
-  padding: 2px 10px 2px 0;
-  text-align: left;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.route-details thead th {
-  color: var(--muted);
-  font-weight: normal;
-}
-.route-details p {
-  margin: 8px 0 0;
-  color: var(--muted);
-  white-space: normal;
+@media (max-width: 640px) {
+  .route-panel .table-scroll {
+    margin-inline: 12px;
+  }
+  .route-comparison {
+    padding-inline: 17px;
+  }
+  .route-matrix th,
+  .route-matrix td {
+    padding: 9px 7px;
+  }
 }

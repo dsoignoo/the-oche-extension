@@ -427,9 +427,10 @@ export function createHistoryReader(fetchJson, historyStore) {
     }
   }
 
-  async function listPage(token, page, { end, variant, sort = "-finished_at", size = PAGE_SIZE } = {}) {
+  async function listPage(token, page, { begin, end, variant, sort = "-finished_at", size = PAGE_SIZE } = {}) {
     const query = new URLSearchParams({ size, page, sort });
     if (variant) query.set("variant", variant);
+    if (begin) query.set("begin", begin);
     if (end) query.set("end", end);
     const response = await fetchJson(`/as/v0/matches/filter?${query}`, token);
     if (!Array.isArray(response.items))
@@ -455,155 +456,273 @@ export function createHistoryReader(fetchJson, historyStore) {
     return unseen;
   }
 
-  async function fetchDetails(eligible, userId, token, generation, onResult) {
-    for (let offset = 0; offset < eligible.length; offset += DETAIL_CONCURRENCY) {
-      const batch = await Promise.all(
-        eligible
-          .slice(offset, offset + DETAIL_CONCURRENCY)
-          .map((match) => matchLegs(match, userId, token, generation)),
-      );
-      for (const result of batch) onResult(result);
+  async function fetchDetails(eligible, load, onResult, offset = 0, end = eligible.length) {
+    for (; offset < end; offset += DETAIL_CONCURRENCY) {
+      const batch = eligible.slice(offset, Math.min(offset + DETAIL_CONCURRENCY, end));
+      const results = await Promise.all(batch.map(load));
+      for (let i = 0; i < batch.length; i++) onResult(results[i], batch[i]);
     }
   }
 
-  async function collectRecent(userId, token, limit, generation) {
+  async function* recentPages(token, index, coverageLimited) {
+    if (index) {
+      const ordered = [...index.matches.values()].sort((a, b) => b.time - a.time);
+      for (let offset = 0; offset < ordered.length || offset === 0; offset += PAGE_SIZE) {
+        const eligible = ordered.slice(offset, offset + PAGE_SIZE);
+        yield {
+          eligible,
+          oldest: eligible.at(-1)?.time,
+          exhausted: !coverageLimited && offset + PAGE_SIZE >= ordered.length,
+        };
+      }
+      return;
+    }
+    // Recent form need not wait for the first historical backfill to finish.
+    const seen = new Set();
+    for (let page = 0; ; page++) {
+      const response = await listPage(token, page);
+      const exhausted = !response.items.length || lastPage(response, page);
+      yield {
+        eligible: response.items.length
+          ? markSeen(response, seen).filter((match) => match.variant === "X01") : [],
+        oldest: Date.parse(response.items.at(-1)?.finishedAt),
+        exhausted,
+      };
+      if (exhausted) return;
+    }
+  }
+
+  async function collectRecent(target, token, limit) {
     pruneCache();
-    const target = limit * 2;
+    await loadIndex(target);
+    // On a normal refresh both callers share the new-match listing. Use the
+    // local index for the rest of the recent window, regardless of its size.
+    while (target.incremental && !target.listed) await step(target, token);
+    const index = target.listed ? target.index : target.previousIndex;
+    const count = limit * 2;
     const games = new Map();
-    const seenMatches = new Set();
+    let ordered = [];
     let skippedLegs = 0;
     let skippedMatches = 0;
     let historyExhausted = false;
-    let page = 0;
-    while (true) {
-      const response = await listPage(token, page);
-      if (!response.items.length) {
-        historyExhausted = true;
-        break;
-      }
-      const unseen = markSeen(response, seenMatches);
-      const eligible = unseen.filter((match) => match.variant === "X01");
-      await fetchDetails(eligible, userId, token, generation, (result) => {
+    for await (const { eligible, oldest, exhausted } of recentPages(
+      token, index, target.listed ? target.coverageLimited : index?.coverageLimited,
+    )) {
+      await fetchDetails(eligible, (entry) => target.details.get(entry.id) ??
+        matchLegs(entry, target.userId, token, target.generation), (result) => {
         skippedLegs += result.skippedLegs;
         skippedMatches += result.skippedMatches;
         for (const leg of result.legs) games.set(leg.gameId, leg);
       });
       pruneCache();
-      historyExhausted = lastPage(response, page);
-      const ordered = [...games.values()].sort(newestFirst);
-      // Match completion order is not necessarily leg completion order: a long
-      // match can overlap shorter matches. Read until unseen matches cannot
-      // contain legs newer than the requested cutoff.
-      const oldestMatch = response.items.at(-1).finishedAt;
-      if (
-        historyExhausted ||
-        (ordered.length >= target &&
-          oldestMatch &&
-          oldestMatch <= ordered[target - 1].finishedAt)
-      )
+      historyExhausted = exhausted;
+      ordered = [...games.values()].sort(newestFirst);
+      // A long match can contain legs older than those in later pages.
+      if (exhausted || (ordered.length >= count && oldest <= Date.parse(ordered[count - 1].finishedAt)))
         break;
-      page++;
     }
     return {
-      legs: [...games.values()].sort(newestFirst).slice(0, target),
+      legs: ordered.slice(0, count),
       coverage: { historyExhausted, skippedLegs, skippedMatches },
     };
   }
 
-  // Index results before downloading any details. A dashboard message advances
-  // one listing page or a bounded detail batch, not the entire Chrome worker job.
-  async function advanceScan(target, token) {
-    pruneCache();
-    if (!target.listed) {
-      const response = await listPage(token, target.page, { variant: "X01", end: target.end });
-      const finalPage = !response.items.length || lastPage(response, target.page);
-      if (finalPage && target.oldestAvailable === undefined && (target.matches.length || response.items.length)) {
-        // Match History uses this same oldest-first query to set its date picker.
-        // A descending page can be marked last before it reaches that match.
-        const { items: [oldest] } = await listPage(token, 0, { variant: "X01", sort: "finished_at", size: 1 });
+  function useIndex(target, saved) {
+    target.previousIndex = target.recheck ? saved : null;
+    target.index = (!target.recheck && saved) ||
+      { matches: new Map(), cursor: null, oldest: null, coverageLimited: false };
+    target.incremental = !!saved && !target.recheck;
+    target.initialCount = target.index.matches.size;
+    target.dirty = !target.incremental;
+    target.coverageLimited = target.index.coverageLimited;
+  }
+
+  async function loadIndex(target) {
+    if (!target.index) {
+      target.opening ??= historyStore.getIndex(target.userId)
+        .then((saved) => useIndex(target, saved))
+        .finally(() => { target.opening = undefined; });
+      await target.opening;
+    }
+  }
+
+  async function advanceListing(target, token) {
+    const { index, page } = target;
+    const end = target.end ??= new Date().toISOString();
+    const floor = index.cursor;
+    // Begin just before the saved timestamp, even if the API excludes the
+    // boundary. Deduplicate by ID, not by time: several matches can tie.
+    const begin = floor === null ? undefined : new Date(floor - 1).toISOString();
+    const bounds = { variant: "X01", begin, end };
+    const response = await listPage(token, page, bounds);
+    const reachedStart = floor !== null &&
+      response.items.some(({ finishedAt }) => Date.parse(finishedAt) < floor);
+    const finalPage = reachedStart || !response.items.length || lastPage(response, page);
+    if (finalPage && !reachedStart && target.oldestAvailable === undefined &&
+        (target.rangeOldest !== null || response.items.length)) {
+      // A descending page can be marked last before it reaches the oldest
+      // result in the requested range. A known boundary needs no extra check.
+      if (floor !== null && (target.rangeOldest === floor ||
+          response.items.some(({ finishedAt }) => Date.parse(finishedAt) === floor))) {
+        target.oldestAvailable = floor;
+      } else {
+        const { items: [oldest] } = await listPage(token, 0, { ...bounds, sort: "finished_at", size: 1 });
         const time = oldest?.variant === "X01" ? Date.parse(oldest.finishedAt) : NaN;
-        target.oldestAvailable = Number.isFinite(time) ? time : null;
+        target.oldestAvailable = Number.isFinite(time) && (floor === null || time >= floor)
+          ? time : null;
       }
-      if (response.items.length) {
-        for (const match of markSeen(response, target.windowSeen ?? target.seenMatches)) {
-          if (match.variant !== "X01") continue;
-          if (target.windowSeen) {
-            if (target.seenMatches.has(match.id)) continue;
-            target.seenMatches.add(match.id);
-          }
-          const time = Date.parse(match.finishedAt);
-          if (Number.isFinite(time) && (target.oldest === null || time < target.oldest))
-            target.oldest = time;
-          target.matches.push({ id: match.id, finishedAt: match.finishedAt });
-          const result = normalizeMatchResult(match, target.userId);
-          if (result) target.matchups.push(result);
+    }
+    if (response.items.length) {
+      for (const match of markSeen(response, target.windowSeen ?? target.seenMatches)) {
+        const time = Date.parse(match.finishedAt);
+        if (match.variant !== "X01" || typeof match.id !== "string" || !match.id ||
+            typeof match.finishedAt !== "string" || !Number.isFinite(time) ||
+            (floor !== null && time < floor)) continue;
+        if (target.windowSeen) {
+          if (target.seenMatches.has(match.id)) continue;
+          target.seenMatches.add(match.id);
         }
-      }
-      if (!target.windowSeen)
-        target.total = Number.isInteger(response.total) ? response.total : null;
-      target.page++;
-      target.revision++;
-      if (finalPage && target.oldestAvailable != null &&
-          (target.oldest === null || target.oldest > target.oldestAvailable)) {
-        if (target.oldest !== null && target.oldest < Date.parse(target.end)) {
-          // Include the boundary date again: distinct matches can finish at
-          // the same instant. Global IDs prevent double-counting that overlap.
-          target.end = new Date(target.oldest).toISOString();
-          target.page = 0;
-          target.total = null;
-          target.windowSeen = new Set();
-          return;
+        if (target.rangeOldest === null || time < target.rangeOldest) target.rangeOldest = time;
+        if (target.rangeNewest === null || time > target.rangeNewest) target.rangeNewest = time;
+        if (index.matches.get(match.id)?.finishedAt === match.finishedAt) continue;
+        index.matches.set(match.id, {
+          id: match.id, finishedAt: match.finishedAt, time,
+          matchup: normalizeMatchResult(match, target.userId),
+        });
+        const previous = target.details.get(match.id);
+        if (previous) {
+          target.details.delete(match.id);
+          target.skippedLegs -= previous.skippedLegs;
+          target.skippedMatches -= previous.skippedMatches;
         }
-        target.coverageLimited = true;
+        target.dirty = true;
       }
-      target.listed = finalPage;
+    }
+    if (!target.incremental && !target.windowSeen)
+      target.total = Number.isInteger(response.total) ? response.total : null;
+    target.page++;
+    target.revision++;
+    if (!finalPage) return;
+
+    const limited = !reachedStart && target.oldestAvailable != null &&
+      (target.rangeOldest === null || target.rangeOldest > target.oldestAvailable);
+    if (limited && target.rangeOldest !== null && target.rangeOldest < Date.parse(end)) {
+      // Re-include the boundary time; deduplicate overlaps across date windows.
+      target.end = new Date(target.rangeOldest).toISOString();
+      target.page = 0;
+      target.total = null;
+      target.windowSeen = new Set();
       return;
     }
+    // A capped recheck must not erase older history already saved on disk.
+    if (limited && target.previousIndex)
+      for (const [id, entry] of target.previousIndex.matches)
+        if (!index.matches.has(id)) index.matches.set(id, entry);
+    target.previousIndex = null;
+    // Do not advance the checkpoint across a gap in an incremental listing.
+    if (!target.incremental || !limited) {
+      const cursor = target.rangeNewest ?? floor;
+      if (cursor !== index.cursor) target.dirty = true;
+      index.cursor = cursor;
+    }
+    if (!target.incremental) index.coverageLimited = limited;
+    target.coverageLimited = index.coverageLimited || limited;
+    target.listingDone = true;
+    target.seenMatches = target.windowSeen = undefined;
+  }
 
-    await fetchDetails(
-      target.matches.slice(target.processed, target.processed + SYNC_BATCH_SIZE),
-      target.userId, token, target.generation,
-      (result) => {
-        target.processed++;
+  // Each request advances a listing page or a bounded detail batch. This
+  // checkpoints the listing separately so a failed detail doesn't cause a
+  // second historical scan when Chrome restarts the worker.
+  async function advanceScan(target, token) {
+    await loadIndex(target);
+    if (!target.listed) {
+      if (!target.listingDone) await advanceListing(target, token);
+      if (!target.listingDone) return;
+      const { index, details } = target;
+      if (target.dirty) {
+        index.oldest = null;
+        for (const { time } of index.matches.values())
+          if (index.oldest === null || time < index.oldest) index.oldest = time;
+        await historyStore.putIndex(target.userId, index, target.generation);
+      }
+      if (details.size !== index.matches.size)
+        for (const entry of index.matches.values())
+          if (!details.has(entry.id)) target.toRead.push(entry);
+      target.listed = true;
+      return;
+    }
+    pruneCache();
+    const { toRead, offset, userId, generation } = target;
+    await fetchDetails(toRead,
+      (entry) => matchLegs(entry, userId, token, generation),
+      (result, entry) => {
+        target.details.set(entry.id, result);
+        target.offset++;
         target.skippedLegs += result.skippedLegs;
         target.skippedMatches += result.skippedMatches;
-        for (const leg of result.legs) target.games.set(leg.gameId, leg);
       },
+      offset, Math.min(offset + SYNC_BATCH_SIZE, toRead.length),
     );
+    if (target.offset === toRead.length) toRead.length = 0;
     pruneCache();
   }
 
-  async function sync(userId, token, refresh) {
+  const complete = (target) => target.listed && target.details.size === target.index.matches.size;
+
+  function newScan(userId, generation, recheck = false, previous) {
+    const reuse = recheck ? undefined : previous;
+    const target = {
+      id: crypto.randomUUID(), userId, generation, recheck,
+      page: 0, revision: 0, seenMatches: new Set(), rangeOldest: null, rangeNewest: null,
+      listed: false, total: null, toRead: [], offset: 0,
+      details: reuse?.details ?? new Map(),
+      skippedLegs: reuse?.skippedLegs ?? 0,
+      skippedMatches: reuse?.skippedMatches ?? 0,
+    };
+    if (previous?.listed) useIndex(target, previous.index);
+    return target;
+  }
+
+  function currentScan(userId) {
     const generation = historyStore.generation;
-    const complete = scan?.listed && scan.processed === scan.matches.length;
-    if (!scan || scan.userId !== userId || scan.generation !== generation || (refresh && complete)) {
-      scan = {
-        id: crypto.randomUUID(), userId, generation, end: new Date().toISOString(),
-        page: 0, revision: 0, listed: false, total: null, oldest: null,
-        coverageLimited: false, seenMatches: new Set(),
-        matches: [], matchups: [], games: new Map(), processed: 0,
-        skippedLegs: 0, skippedMatches: 0,
-      };
+    if (!scan || scan.userId !== userId || scan.generation !== generation)
+      scan = newScan(userId, generation);
+    return scan;
+  }
+
+  function refresh(userId) {
+    const target = currentScan(userId);
+    if (complete(target)) scan = newScan(userId, target.generation, false, target);
+  }
+
+  function step(target, token) {
+    target.pending ??= advanceScan(target, token).finally(() => {
+      target.pending = undefined;
+    });
+    return target.pending;
+  }
+
+  async function sync(userId, token, recheck) {
+    let target = currentScan(userId);
+    if (recheck) {
+      // Never run two listing writes concurrently for the same account.
+      if (target.pending) await target.pending;
+      if (target === scan) scan = newScan(userId, target.generation, true, target);
+      target = currentScan(userId);
     }
-    const target = scan;
-    if (!target.listed || target.processed < target.matches.length) {
-      target.pending ??= advanceScan(target, token).finally(() => {
-        target.pending = undefined;
-      });
-      await target.pending;
-    }
+    if (!complete(target)) await step(target, token);
     return target;
   }
 
   function recent(userId, token, limit) {
-    const generation = historyStore.generation;
-    const key = `${userId}:${limit}:${generation}`;
+    const target = currentScan(userId);
+    const key = `${target.id}:${limit}`;
     if (!pending.has(key)) {
-      pending.set(key, collectRecent(userId, token, limit, generation)
-        .finally(() => pending.delete(key)));
+      pending.set(key, collectRecent(target, token, limit).finally(() => pending.delete(key)));
     }
     return pending.get(key);
   }
 
-  return { recent, sync };
+  return { recent, sync, refresh };
 }

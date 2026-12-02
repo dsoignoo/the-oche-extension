@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   analyzeFinishing,
   estimateRouteEfficiencies,
+  inspectCheckoutRoutes,
   MIN_ROUTE_SAMPLES,
 } from "./finishing.mjs";
 
@@ -171,6 +172,44 @@ test("targets pool visits and raw chances only from finishing legs", () => {
   assert.equal(d1.hitRate, null);
   assert.equal(d1.visitRate, null);
   assert.equal(d1.visitInterval, null);
+});
+
+test("40 and 32 compare the actual inside paths, first three doubles and S1 setup evidence", () => {
+  const model = analyzeFinishing([leg("routes", finishing([
+    transition(40, 0, 2), transition(40, 20, 5),
+    transition(20, 0, 1), transition(20, 10, 2),
+    transition(10, 0, 4), transition(10, 5, 6),
+    transition(5, 4, 3), transition(5, 5, 4), transition(5, 2, 2), transition(5, null, 1, true),
+    transition(4, 0, 1), transition(4, 2, 1),
+    transition(2, 0, 1), transition(2, null, 1, true),
+    transition(32, 0, 7), transition(32, 16, 3),
+    transition(16, 0, 2), transition(16, 8, 2),
+  ], {
+    d20: profile({ insideSingles: 4 }),
+    d10: profile({ insideSingles: 2 }),
+    d5: profile({ insideSingles: 6 }),
+    d1: profile({ insideSingles: 1 }),
+  }))]);
+  const [from40, from32] = inspectCheckoutRoutes(model, [40, 32]);
+  assert.deepEqual(from40.steps.map(({ score }) => score), [40, 20, 10, 5, 4, 2]);
+  assert.deepEqual(from32.steps.map(({ score }) => score), [32, 16, 8, 4, 2]);
+  assert.deepEqual(from40.pooled, { scores: [40, 20, 10], sampled: 3, hits: 7, darts: 20 });
+  assert.deepEqual(from32.pooled, { scores: [32, 16, 8], sampled: 2, hits: 9, darts: 14 });
+  // A dart can leave 20 from 40 without scoring the inside S20.
+  assert.deepEqual(from40.steps[0], { kind: "double", score: 40, next: 20, hits: 2, darts: 7, inside: 4 });
+  assert.deepEqual(from40.steps[3], { kind: "setup", score: 5, next: 4, hits: 3, darts: 10, busts: 1 });
+  assert.deepEqual(from40.steps.at(-1), { kind: "double", score: 2, next: 1, hits: 1, darts: 2, inside: 1 });
+});
+
+test("bull and short double paths expose the actual sample, including unobserved steps", () => {
+  const model = modelOf(transition(25, 25, 2), transition(2, 0, 3));
+  const [bull, doubleOne] = inspectCheckoutRoutes(model, [50, 2]);
+  assert.deepEqual(bull.steps.map(({ score }) => score), [50, 25, 24, 12, 6, 3, 2]);
+  assert.deepEqual(bull.pooled, { scores: [50, 24, 12], sampled: 0, hits: 0, darts: 0 });
+  assert.deepEqual(bull.steps[1], { kind: "setup", score: 25, next: 24, hits: 0, darts: 2, busts: 0 });
+  assert.deepEqual(doubleOne.pooled, { scores: [2], sampled: 1, hits: 3, darts: 3 });
+  const [estimate] = estimateRouteEfficiencies(model, [2]);
+  assert.equal(estimate.expectedDarts, 1);
 });
 
 test("geometric misses cost exactly 1/hit-rate actual darts", () => {

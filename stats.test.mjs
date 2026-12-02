@@ -115,13 +115,6 @@ test("match winners are searchable before any detailed legs load and retry resum
   assert.equal(completed.progress.skippedMatches, 1);
   assert.equal(requests.filter((id) => id === "match-16").length, 1);
   assert.equal(requests.filter((id) => id === "ancient").length, 2);
-  requests.length = 0;
-  await read("analytics", { refresh: true }, token);
-  await read("analytics", {}, token);
-  await read("analytics", {}, token);
-  const refreshed = await read("analytics", {}, token);
-  assert.equal(refreshed.progress.complete, true);
-  assert.deepEqual(requests, []);
 });
 
 test("history failures remain explicit without preventing recent form from loading", async () => {

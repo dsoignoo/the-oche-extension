@@ -10,7 +10,8 @@ export function normalizeMatchResult(match, userId) {
   const self = players.findIndex((player) => player?.userId === userId);
   if (self < 0) return null;
   const other = players[1 - self];
-  if (!other?.userId || other.userId === userId || other.cpuPPR != null) return null;
+  if (typeof other?.userId !== "string" || !other.userId ||
+      other.userId === userId || other.cpuPPR != null) return null;
   const unit = match.targetSets > 0 ? "sets" : "legs";
   const left = match.scores?.[self]?.[unit];
   const right = match.scores?.[1 - self]?.[unit];
@@ -18,7 +19,7 @@ export function normalizeMatchResult(match, userId) {
     ? { you: left, opponent: right, unit }
     : null;
   return {
-    opponent: { id: other.userId, name: other.name },
+    opponent: { id: other.userId, name: typeof other.name === "string" ? other.name : "" },
     matchId,
     finishedAt,
     won: winner === 0 || winner === 1 ? winner === self : null,

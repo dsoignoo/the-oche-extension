@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "The Oche — Autodarts Stats",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Your private Autodarts dashboard: recent form, head-to-head trends, finishing, and personal highlights.",
   "minimum_chrome_version": "120",
   "permissions": ["webRequest", "storage"],

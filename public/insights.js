@@ -311,7 +311,7 @@ function render(payload) {
     <div class="signal-grid">${renderSignals(payload.signals)}</div>
     ${renderChart(payload.rolling)}
     <article class="panel opponents-panel"><div class="panel-heading"><div><p class="eyebrow">WHO YOU MET</p><h3>Top human opponents</h3><p>Ranked by matches played in this leg window. Results are leg W–L; a boundary match may be partial. “Everyone else” excludes the named opponent.</p></div></div>${renderOpponents(payload.opponents)}</article>
-    <div class="insights-method"><p><strong>How to read this.</strong> Averages are dart-weighted; checkout rates pool hits and attempts. Percentiles use individual completed legs, wins and losses, with linear interpolation (R7). ${escape(coverageNote)} ${formats ? `Formats in this window: ${escape(formats)}.` : ""} Historical match summaries are cached locally for up to five minutes.</p></div>`;
+    <div class="insights-method"><p><strong>How to read this.</strong> Averages are dart-weighted; checkout rates pool hits and attempts. Percentiles use individual completed legs, wins and losses, with linear interpolation (R7). ${escape(coverageNote)} ${formats ? `Formats in this window: ${escape(formats)}.` : ""} Completed match summaries are saved locally on this device.</p></div>`;
 }
 
 export function invalidateInsights(limit) {

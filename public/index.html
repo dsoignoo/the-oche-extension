@@ -401,21 +401,25 @@
           <section class="panel route-panel" id="routes" aria-labelledby="route-title" hidden>
             <div class="panel-heading">
               <div>
-                <p class="eyebrow">THE WHOLE CHECKOUT PATH</p>
-                <h3 id="route-title">Which finish should I leave?</h3>
-                <p>All double finishes and bull · expected darts to finish from a fresh visit, misses followed across later visits. Lower is better.</p>
+                <p class="eyebrow">CHECKOUT ROUTES</p>
+                <h3 id="route-title">Compare checkout routes</h3>
+                <p>See your checkout rate at each double and what happened on the setup shots.</p>
               </div>
             </div>
             <div class="route-comparison">
-              <p>Expected darts counts every throw from a fresh three-dart visit at the listed score, then follows your recorded misses across later visits. Each branch is weighted by how often your history actually reaches it. For example, 36 left · D18 can still be a good leave despite a weak D9 if an inside single rarely sends you to 18 left · D9.</p>
-              <p class="notice" id="route-verdict" role="status"></p>
+              <p>Follow the inside single on each double. On an odd leave, use S1 to get back to a double. The paths can span several visits.</p>
+              <div class="route-controls">
+                <label>First leave<select id="route-left"></select></label>
+                <label>Second leave<select id="route-right"></select></label>
+              </div>
             </div>
             <div class="table-scroll">
               <table class="route-matrix">
-                <caption class="sr-only">Expected darts to finish each remaining score, with recorded direct-finish, inside-single and setup behavior</caption>
+                <caption class="sr-only">Inside-single checkout route comparison and recorded dart outcomes</caption>
                 <thead><tr>
-                  <th>Score left</th><th>Expected darts (lower is better)</th><th>Direct finish</th>
-                  <th>Inside single</th><th>Setup darts</th><th>Why?</th>
+                  <th scope="col">Path step</th>
+                  <th scope="col" id="route-left-label"></th>
+                  <th scope="col" id="route-right-label"></th>
                 </tr></thead>
                 <tbody id="route-table"></tbody>
               </table>
@@ -486,7 +490,10 @@
           </section>
           <section class="history-storage" aria-label="Locally saved match history">
             <p id="saved-history-status" role="status">Normalized match history is saved locally on this device.</p>
-            <button id="clear-history" class="button" type="button">Clear all saved match history</button>
+            <div class="history-actions">
+              <button id="history-recheck" class="button" type="button" title="Look for older matches without clearing saved details" disabled>Recheck all history</button>
+              <button id="clear-history" class="button" type="button">Clear all saved match history</button>
+            </div>
           </section>
           <footer>
             <span><strong>the oche</strong> · Built around your game.</span

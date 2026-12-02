@@ -78,12 +78,22 @@ test("records from a different normalization version are treated as absent", asy
       updatedAt: FINISHED,
       value: result(),
     });
+    transaction.objectStore("matches").put({
+      userId: "u1",
+      matchId: "existing",
+      finishedAt: FINISHED,
+      schemaVersion: NORMALIZATION_VERSION,
+      updatedAt: FINISHED,
+      value: result(),
+    });
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
   });
   db.close();
 
   const store = createHistoryStore(factory);
+  assert.deepEqual(await store.get("u1", "existing", FINISHED), result());
+  assert.equal(await store.getIndex("u1"), null);
   assert.equal(await store.get("u1", "m1", FINISHED), null);
   // A fresh normalization overwrites the stale record.
   const value = result([leg("g9")]);

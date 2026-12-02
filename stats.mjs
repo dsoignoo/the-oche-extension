@@ -34,6 +34,15 @@ function selectRange(records, { start, end }) {
   return selected;
 }
 
+function* matchups(index) {
+  for (const { matchup } of index.matches.values())
+    if (matchup) yield matchup;
+}
+
+function* legs(details) {
+  for (const result of details.values()) yield* result.legs;
+}
+
 export function createStatsReader(upstream, historyStore) {
   const readHistory = createHistoryReader(upstream, historyStore);
   return async function readStats(kind, params = {}, token) {
@@ -47,23 +56,28 @@ export function createStatsReader(upstream, historyStore) {
       };
     }
     if (kind === "analytics") {
-      const scan = await readHistory.sync(token.userId, token, params.refresh === true);
-      const found = scan.matches.length;
-      const complete = scan.listed && scan.processed === found;
+      const scan = await readHistory.sync(token.userId, token, params.recheck === true);
+      const found = scan.index.matches.size;
+      const processed = scan.details.size;
+      const complete = scan.listed && processed === found;
       const indexKey = `${scan.id}:${scan.revision}:${filters.start}:${filters.end}`;
       const payload = {
         indexKey,
         progress: {
-          found, total: scan.listed ? found : scan.total, processed: scan.processed,
+          found, total: scan.listed ? found : scan.total, processed,
           skippedMatches: scan.skippedMatches, listed: scan.listed, complete,
-          oldest: scan.oldest === null ? null : new Date(scan.oldest).toISOString(),
+          oldest: scan.index.oldest === null ? null : new Date(scan.index.oldest).toISOString(),
           coverageLimited: scan.coverageLimited,
+          newMatches: scan.incremental ? found - scan.initialCount : null,
         },
       };
-      if (params.indexKey !== indexKey)
-        payload.headToHead = groupHeadToHead(selectRange(scan.matchups, filters));
+      if (params.indexKey !== indexKey) {
+        const selected = selectRange(matchups(scan.index), filters);
+        selected.sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt));
+        payload.headToHead = groupHeadToHead(selected);
+      }
       if (complete)
-        payload.analytics = analyzeHistory(selectRange(scan.games.values(), filters), {
+        payload.analytics = analyzeHistory(selectRange(legs(scan.details), filters), {
           historyExhausted: !scan.coverageLimited,
           skippedLegs: scan.skippedLegs,
           skippedMatches: scan.skippedMatches,
@@ -75,6 +89,7 @@ export function createStatsReader(upstream, historyStore) {
       upstream("/user/v1/profile", token),
       upstream(`/us/v0/profile/stats/x01?limit=${filters.limit}`, token),
     ]);
+    if (params.refresh === true) readHistory.refresh(token.userId);
     return {
       profile: {
         username: profile.username,

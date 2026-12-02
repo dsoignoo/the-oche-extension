@@ -384,8 +384,8 @@ test("full history indexes all pages before fetching details, including old and 
   assert.deepEqual(requested.details, []);
   const complete = await sync("my-user", {});
   assert.deepEqual(requested.details, ["current", "ancient"]);
-  assert.equal(complete.processed, 2);
-  assert.equal(complete.games.get("ancient-leg").finishedAt, oldDate);
+  assert.equal(complete.details.size, 2);
+  assert.equal(complete.details.get("ancient").legs[0].finishedAt, oldDate);
 });
 
 for (const blocked of [false, true]) {
@@ -409,9 +409,9 @@ for (const blocked of [false, true]) {
     const indexed = await sync("my-user", {});
     assert.equal(indexed.listed, true);
     assert.equal(indexed.coverageLimited, blocked);
-    assert.equal(indexed.oldest, Date.parse(blocked ? march.finishedAt : older.finishedAt));
+    assert.equal(indexed.index.oldest, Date.parse(blocked ? march.finishedAt : older.finishedAt));
     const synced = await sync("my-user", {});
-    assert.equal(synced.games.has("older-leg"), !blocked);
+    assert.equal(synced.details.has("older"), !blocked);
     assert.deepEqual(requestedDetails, blocked ? ["march"] : ["march", "older"]);
   });
 }

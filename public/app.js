@@ -1,6 +1,6 @@
 import { invalidateInsights, loadInsights } from "./insights.js";
 import { onSessionChanged, requestStats } from "./api.js";
-import { estimateRouteEfficiencies, MIN_ROUTE_SAMPLES } from "../finishing.mjs";
+import { estimateRouteEfficiencies, inspectCheckoutRoutes, MIN_ROUTE_SAMPLES } from "../finishing.mjs";
 import { analyzeHeadToHead, MATCH_FORM_WINDOW, RECENT_MATCHES } from "../head-to-head.mjs";
 import { EXTENSION_RELOAD_REQUIRED } from "../stats-protocol.mjs";
 
@@ -573,97 +573,80 @@ function scoreLabel(score) {
   return `${score} left · setup`;
 }
 
-function routeDetails(result, stateByScore, targetByScore) {
+function routeEstimate(result) {
   if (result.status === "missing")
-    return `<p>Not enough history: no usable recorded outcomes at ${escape(result.missingScores.map(scoreLabel).join(", "))}. A reachable score without usable records blocks the estimate instead of being guessed.</p>`;
+    return `<strong>—</strong><small>No usable darts at ${result.missingScores.map(scoreLabel).join(", ")}</small>`;
   if (result.status === "non-finishing")
-    return `<p>No finite estimate: the recorded outcomes at ${escape(result.closedScores.map(scoreLabel).join(", "))} leave no checkout escape in this model. This describes limited evidence, not whether you can finish this score.</p>`;
-  const rows = [...result.states]
-    .sort((left, right) => right.score - left.score)
-    .map((entry) => {
-      const state = stateByScore.get(entry.score);
-      const finish = state?.outcomes.find((outcome) => outcome.to === 0);
-      const direct = state ? (finish ? finish.probability : 0) : null;
-      const target = targetByScore.get(entry.score);
-      const inside =
-        state && target && state.observations > 0
-          ? target.insideSingles / state.observations
-          : null;
-      return `<tr><th scope="row">${escape(scoreLabel(entry.score))}</th><td>${number(entry.expectedDarts, 2)}</td><td>${number(entry.observations)}</td><td>${pct(direct)}</td><td>${pct(inside)}</td></tr>`;
-    })
-    .join("");
-  return `<div class="route-details"><table><caption class="sr-only">Expected darts spent at each reachable score starting from ${escape(scoreLabel(result.score))}</caption><thead><tr><th>State</th><th>Expected darts</th><th>Observed throws</th><th>Direct finish</th><th>Inside single</th></tr></thead><tbody>${rows}</tbody></table><p>States sum to the ${number(result.expectedDarts, 1)} expected darts. Expected visits: ${number(result.expectedVisits, 1)} (every started visit, including the finishing one). Forfeited bust slots: ${number(result.expectedForfeitedDarts, 1)} — darts left unthrown after a bust, reported separately and never counted as throws.</p></div>`;
+    return `<strong>—</strong><small>No finish observed from ${result.closedScores.map(scoreLabel).join(", ")} in the recorded model.</small>`;
+  const sparse = result.minSamples < MIN_ROUTE_SAMPLES;
+  return `<strong class="route-rate">${number(result.expectedDarts, 1)}${sparse ? " †" : ""}</strong> darts
+    <details class="route-why"><summary>Model breakdown</summary>
+      <p>${number(result.expectedSetupDarts, 1)} setup darts included · ${number(result.expectedVisits, 1)} visits · ${number(result.expectedForfeitedDarts, 1)} unthrown darts after busts</p>
+      <ul>${result.states.map((entry) =>
+        `<li>${scoreLabel(entry.score)}: ${number(entry.expectedDarts, 2)} darts · ${number(entry.observations)} observed</li>`,
+      ).join("")}</ul>
+    </details>`;
+}
+
+function routeRate(hits, darts, label = "") {
+  return `<strong class="route-rate">${pct(darts ? hits / darts : null)}</strong>${label}
+    <small>${darts ? `${number(hits)}/${number(darts)} recorded darts` : "No recorded darts"}</small>`;
+}
+
+function renderRouteStep(step) {
+  if (!step) return "";
+  if (step.kind === "setup") {
+    const others = step.darts - step.hits;
+    return `<b>${step.score} left · S1 → ${scoreLabel(step.next)}</b>
+      <div>${routeRate(step.hits, step.darts, step.darts ? ` left ${step.next}` : "")}
+        ${step.darts ? `<small>${number(others)} other ${others === 1 ? "outcome" : "outcomes"}${step.busts ? ` · ${number(step.busts)} ${step.busts === 1 ? "bust" : "busts"}` : ""}</small>` : ""}
+      </div>`;
+  }
+  const inside = step.score === 50 ? "outer bull (25)" : `S${step.next}`;
+  const outcome = step.next === 1 ? "bust (visit resets)" : `${step.next} left`;
+  return `<b>${scoreLabel(step.score)}</b>
+    <div>${routeRate(step.hits, step.darts, step.darts ? " checkout" : "")}
+      <small>Inside ${inside} → ${outcome}${step.darts ? ` · ${number(step.inside)}/${number(step.darts)}` : ""}</small>
+    </div>`;
+}
+
+function routeAverage({ scores, sampled, hits, darts }) {
+  return `<b>${scores.map(scoreLabel).join(" / ")}</b>
+    <div>${routeRate(hits, darts)}
+      ${sampled < scores.length ? `<small>${sampled}/${scores.length} doubles have data</small>` : ""}
+    </div>`;
 }
 
 function renderRoutes() {
   const model = data.analytics.finishing;
-  const stateByScore = new Map(model.states.map((state) => [state.score, state]));
-  const targetByScore = new Map(
-    model.targets.map((target) => [target.score, target]),
-  );
-  const results = estimateRouteEfficiencies(model);
-  const rows = [...results].sort((left, right) => right.score - left.score);
-  let sparse = 0;
-  let missing = 0;
-  let closed = 0;
-  const solid = rows.filter(
-    (result) =>
-      result.status === "ok" &&
-      !(result.minSamples !== null && result.minSamples < MIN_ROUTE_SAMPLES),
-  );
-  const solidDarts = solid.map((result) => result.expectedDarts);
-  const bestDarts = solidDarts.length ? Math.min(...solidDarts) : 0;
-  const worstDarts = solidDarts.length ? Math.max(...solidDarts) : 0;
-  $("#route-table").innerHTML = model.coverage.legs === 0
-    ? '<tr><td colspan="6" class="empty-cell">No usable throw records for route estimates. The overall double-out checkout rate above only needs recorded leg totals.</td></tr>'
-    : rows.map((result) => {
-      const lowSample =
-        result.status === "ok" &&
-        result.minSamples !== null &&
-        result.minSamples < MIN_ROUTE_SAMPLES;
-      if (result.status === "missing") missing += 1;
-      else if (result.status === "non-finishing") closed += 1;
-      else if (lowSample) sparse += 1;
-      let mainCell;
-      if (result.status === "ok") {
-        const heat = lowSample
-          ? null
-          : worstDarts > bestDarts
-            ? (100 * (worstDarts - result.expectedDarts)) / (worstDarts - bestDarts)
-            : 50;
-        const style =
-          heat === null ? "" : ` style="--heat:${heat.toFixed(1)}%"`;
-        mainCell = `<td class="route-cell route-known${lowSample ? " route-sparse" : ""}"${style}>${number(result.expectedDarts, 1)}${lowSample ? " †" : ""}<small>${lowSample ? `min n=${number(result.minSamples)}` : "expected darts"}</small></td>`;
-      } else if (result.status === "missing") {
-        mainCell = `<td class="route-cell route-missing">Not enough history<small>missing: ${escape(result.missingScores.join(", "))}</small></td>`;
-      } else {
-        mainCell = `<td class="route-cell route-closed">No finite estimate<small>no exit observed: ${escape(result.closedScores.join(", "))}</small></td>`;
+  const selects = [$("#route-left"), $("#route-right")];
+  const scores = selects.map((select, index) => {
+    if (!select.options.length) {
+      for (let i = model.targets.length - 1; i >= 0; i--) {
+        const { score } = model.targets[i];
+        select.add(new Option(scoreLabel(score), score));
       }
-      const state = stateByScore.get(result.score);
-      const finish = state?.outcomes.find((outcome) => outcome.to === 0);
-      const direct = state ? (finish ? finish.probability : 0) : null;
-      const target = targetByScore.get(result.score);
-      const inside =
-        state && target && state.observations > 0
-          ? target.insideSingles / state.observations
-          : null;
-      const leave =
-        result.score === 50
-          ? scoreLabel(25)
-          : result.score >= 2 && result.score <= 40
-            ? scoreLabel(result.score / 2)
-            : null;
-      const single = result.score === 50 ? 25 : result.score / 2;
-      const insideLabel = result.score === 2
-        ? "S1 → bust; visit resets"
-        : leave ? `S${single} → ${leave}` : "—";
-      return `<tr data-finish="${result.score}"><th scope="row">${escape(scoreLabel(result.score))}</th>${mainCell}<td class="route-cell">${pct(direct)}<small>direct${state ? ` · n=${number(state.observations)}` : ""}</small></td><td class="route-cell">${pct(inside)}<small>${escape(insideLabel)}</small></td><td class="route-cell">${result.status === "ok" ? number(result.expectedSetupDarts, 1) : "—"}<small>expected setup</small></td><td class="route-cell route-why"><details><summary>Why?</summary>${routeDetails(result, stateByScore, targetByScore)}</details></td></tr>`;
-    }).join("");
-  $("#route-verdict").textContent = model.coverage.legs === 0
-    ? "The finish matrix needs recorded individual throws. No numbers are invented when those records are missing."
-    : `Expected darts to finish from a fresh visit of three darts, following misses across later visits — lower is better, greener cells are lower. † marks a route whose smallest reached-score sample is under ${MIN_ROUTE_SAMPLES} recorded throws.${sparse ? ` ${number(sparse)} of ${number(rows.length)} routes are sparse.` : ""}${missing ? ` ${number(missing)} routes lack history at a reached score and show no number instead of a guess.` : ""}${closed ? ` ${number(closed)} routes have no finite estimate from the recorded outcomes.` : ""} Estimates start at the listed score; the cost of getting there is not counted.`;
+      select.value = index === 0 ? "40" : "32";
+    }
+    return Number(select.value);
+  });
+  $("#route-left-label").textContent = scoreLabel(scores[0]);
+  $("#route-right-label").textContent = scoreLabel(scores[1]);
+  const distinct = scores[0] === scores[1] ? [scores[0]] : scores;
+  const paths = inspectCheckoutRoutes(model, distinct);
+  const estimates = estimateRouteEfficiencies(model, distinct);
+  const left = paths[0];
+  const right = paths.at(-1);
+  const row = (label, a, b) => `<tr><th scope="row">${label}</th><td>${a}</td><td>${b}</td></tr>`;
+  const steps = Array.from({ length: Math.max(left.steps.length, right.steps.length) }, (_, index) =>
+    row(index === 0 ? "Start" : `Step ${index + 1}`, renderRouteStep(left.steps[index]), renderRouteStep(right.steps[index])),
+  );
+  $("#route-table").innerHTML =
+    row("First 3 doubles · pooled", routeAverage(left.pooled), routeAverage(right.pooled)) +
+    steps.join("") +
+    row("All-outcomes estimate", routeEstimate(estimates[0]), routeEstimate(estimates.at(-1)));
   $("#route-evidence").textContent =
-    `${number(model.coverage.legs)} legs with usable throw records in the selected date range. Historical behavior only: intended aim is not recorded, opponent finishing is ignored, and misses are followed with the recorded outcome mix, weighted by how often each score is actually reached. Setup darts can span visits; busts forfeit the remaining darts of a visit, reported separately from actual throws. The matrix describes your history; it does not declare a universally best double.`;
+    `${number(model.coverage.legs)} legs with usable throws in the selected dates. The pooled rate adds checkouts and darts for the first three doubles shown (or fewer for short paths). Every rate uses recorded darts from that score, regardless of how you reached it. Autodarts does not record aim: other setup outcomes are not known attempts at S1. The estimate follows all recorded outcomes starting with a fresh visit, not just this path. † marks a sample below ${MIN_ROUTE_SAMPLES} at a reachable score.`;
 }
 
 async function refreshSavedHistory() {
@@ -865,17 +848,20 @@ function renderOpponentSearch() {
 
 function historySyncText(progress) {
   if (!progress) return "Finding your match history…";
-  const { found, total, processed, listed, complete } = progress;
+  const { found, total, processed, listed, complete, newMatches } = progress;
   if (complete) {
     const skipped = progress.skippedMatches
       ? ` ${number(progress.skippedMatches)} had no personal leg details.` : "";
     const oldest = progress.oldest ? ` Oldest match returned: ${date(progress.oldest)}.` : "";
     const coverage = progress.coverageLimited
-      ? " Autodarts lists older matches but did not return them in the older date range." : "";
+      ? " Autodarts did not return some of the history it lists. Use Recheck all history to try again." : "";
     const status = progress.coverageLimited ? "History incomplete" : "History synced";
-    return `${status} · ${number(found)} X01 matches checked.${oldest}${skipped}${coverage}`;
+    const added = newMatches === null ? "" : newMatches
+      ? ` · ${number(newMatches)} new` : " · No new matches";
+    return `${status} · ${number(found)} X01 matches${added}.${oldest}${skipped}${coverage}`;
   }
-  if (listed) return `Saving match details · ${number(processed)} of ${number(found)} X01 matches checked.`;
+  if (listed) return `Loading match details · ${number(processed)} of ${number(found)} X01 matches ready.`;
+  if (newMatches !== null) return `Checking for new matches · ${number(newMatches)} found.`;
   const count = total >= found && total > 0 ? `${number(found)} of ${number(total)}` : number(found);
   return `Finding older matches · ${count} X01 matches found.`;
 }
@@ -892,9 +878,10 @@ function renderAnalytics(refreshOpponents = true) {
     : analyticsError ? "Date-range statistics unavailable" : "Syncing match history…";
   $("#analytics-notice").hidden = hasAnalytics;
   $("#analytics-message").textContent = analyticsError
-    ? `History sync paused: ${analyticsError.message} Recent form is still available.`
+    ? `History sync paused: ${analyticsError.message} Other dashboard stats are still available.`
     : syncText;
   $("#analytics-retry").hidden = !analyticsError;
+  $("#history-recheck").disabled = !hasAnalytics && !analyticsError;
   $("#analytics-source").hidden = !hasAnalytics;
   $("#analytics-source").textContent = hasAnalytics
     ? `${number(data.analytics.numLegsPlayed)} completed X01 legs in range · ${syncText}`
@@ -924,11 +911,12 @@ function renderAnalytics(refreshOpponents = true) {
   }
 }
 
-async function loadAnalytics({ refresh = false } = {}) {
+async function loadAnalytics({ recheck = false } = {}) {
   const id = ++analyticsLoadId;
   analyticsController?.abort();
   analyticsController = new AbortController();
   data.analytics = null;
+  if (recheck) data.historyProgress = undefined;
   analyticsError = undefined;
   renderAnalytics();
   try {
@@ -936,10 +924,10 @@ async function loadAnalytics({ refresh = false } = {}) {
       const payload = await requestStats("analytics", {
         ...data.filters,
         indexKey: data.historyIndexKey,
-        refresh,
+        recheck,
       }, { signal: analyticsController.signal });
       if (id !== analyticsLoadId || !data) return;
-      refresh = false;
+      recheck = false;
       data.historyIndexKey = payload.indexKey;
       data.historyProgress = payload.progress;
       if (payload.headToHead !== undefined) data.headToHead = payload.headToHead;
@@ -1025,6 +1013,7 @@ async function load({ reloadInsights = true, forceInsights = false, refreshHisto
         limit: params.get("limit"),
         ...bounds,
         interval: "daily",
+        refresh: refreshHistory,
       },
       { signal: controller.signal },
     );
@@ -1039,7 +1028,7 @@ async function load({ reloadInsights = true, forceInsights = false, refreshHisto
     history.replaceState(null, "", `?${params}${location.hash}`);
     if (reloadInsights)
       loadRecentAnalysis({ force: forceInsights });
-    loadAnalytics({ refresh: refreshHistory });
+    loadAnalytics();
   } catch (error) {
     if (id !== loadId || error.name === "AbortError") return;
     showStatsError(error);
@@ -1062,13 +1051,14 @@ $("#retry").addEventListener("click", () =>
 $("#reload-extension").addEventListener("click", () => chrome.runtime.reload());
 $("#analytics-retry").addEventListener("click", loadAnalytics);
 $("#head-to-head-retry").addEventListener("click", loadAnalytics);
+$("#history-recheck").addEventListener("click", () => loadAnalytics({ recheck: true }));
 $("#opponent-search").addEventListener("input", renderOpponentSearch);
 $("#head-to-head-opponent").addEventListener("change", (event) => {
   selectedOpponentId = event.target.value;
   renderMatchup(data?.headToHead?.find(({ id }) => id === selectedOpponentId));
 });
 $("#clear-history").addEventListener("click", async () => {
-  if (!confirm("Delete saved match summaries for all accounts on this device? Your Autodarts records and login are not changed. Refreshing stats will save history again.")) return;
+  if (!confirm("Delete the saved match index and summaries for all accounts on this device? Your Autodarts records and login are not changed. Refreshing stats will rebuild history.")) return;
   $("#clear-history").disabled = true;
   const id = ++analyticsLoadId;
   analyticsController?.abort();
@@ -1125,6 +1115,8 @@ for (const input of [$("#start"), $("#end")])
 for (const button of [$("#insights-retry"), $("#trend-retry")])
   button.addEventListener("click", () => loadRecentAnalysis({ force: true }));
 $("#double-sort").addEventListener("change", renderDoubles);
+for (const select of [$("#route-left"), $("#route-right")])
+  select.addEventListener("change", renderRoutes);
 for (const button of document.querySelectorAll("[data-chart]"))
   button.addEventListener("click", () => {
     chartMode = button.dataset.chart;
