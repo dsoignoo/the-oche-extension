@@ -803,7 +803,8 @@ h1 > span {
 .insights-method strong {
   color: #62755e;
 }
-.analytics-section {
+.analytics-section,
+.head-to-head-section {
   margin-top: 35px;
   scroll-margin-top: 28px;
 }
@@ -812,6 +813,62 @@ h1 > span {
 }
 .analytics-heading h2 {
   margin-top: 8px;
+}
+.head-to-head-section h2 {
+  margin-top: 8px;
+}
+.range-link {
+  flex-shrink: 0;
+  color: var(--green);
+  font-size: 11px;
+}
+.range-link:hover {
+  text-decoration: underline;
+}
+.head-to-head-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.head-to-head-controls label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.head-to-head-controls input,
+.head-to-head-controls select {
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+.head-to-head-panel,
+#head-to-head-retry {
+  margin-top: 12px;
+}
+.head-to-head-panel .panel-heading {
+  margin-bottom: 10px;
+}
+.head-to-head-panel .panel-heading,
+.head-to-head-section .metric-foot {
+  overflow-wrap: anywhere;
+}
+.history-sync-note {
+  color: #526c49;
+  font-size: 11px;
+  margin-bottom: 14px;
+}
+.head-to-head-panel .match-outcome {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #e8f3eb;
+  color: #275b43;
+}
+.head-to-head-panel .match-outcome.opponent-win {
+  background: #ecf1f7;
+  color: #34536e;
 }
 .performance-grid {
   display: grid;
@@ -1501,6 +1558,8 @@ html {
     display: flex;
     margin: 0;
     width: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 4px;
   }
   .nav-link {
@@ -1615,8 +1674,12 @@ html {
   .analytics-heading h2 {
     max-width: 170px;
   }
-  .analytics-section {
+  .analytics-section,
+  .head-to-head-section {
     margin-top: 30px;
+  }
+  .head-to-head-controls {
+    grid-template-columns: minmax(0, 1fr);
   }
   .performance-grid {
     gap: 12px;

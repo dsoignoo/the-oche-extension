@@ -1,6 +1,7 @@
 import { API, STATISTICS, accessFromRequest, usableAccess } from "./auth.mjs";
 import { createStatsReader, parseFilters } from "./stats.mjs";
 import { createHistoryStore } from "./history-store.mjs";
+import { STATS_PROTOCOL_VERSION, EXTENSION_RELOAD_REQUIRED, RELOAD_EXTENSION_MESSAGE } from "./stats-protocol.mjs";
 
 class AppError extends Error {
   constructor(message, code) {
@@ -128,6 +129,8 @@ async function upstream(path, token) {
   }
   if (response.status === 403)
     throw new AppError("Autodarts denied access to these statistics (HTTP 403).", "ACCESS_DENIED");
+  if (response.status === 404 && /^\/as\/v0\/matches\/[^/]+\/stats$/.test(path))
+    return null;
   if (!response.ok)
     throw new AppError(`Autodarts returned HTTP ${response.status}. Try again later.`, "UPSTREAM_ERROR");
   return response.json();
@@ -143,6 +146,8 @@ function dashboardSender(sender) {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!dashboardSender(sender) || message?.type !== "stats") return;
   (async () => {
+    if (message.protocol !== STATS_PROTOCOL_VERSION)
+      throw new AppError(RELOAD_EXTENSION_MESSAGE, EXTENSION_RELOAD_REQUIRED);
     if (!["dashboard", "insights", "analytics", "history-summary", "clear-history"].includes(message.kind))
       throw new AppError("Unsupported statistics request.", "INVALID_REQUEST");
     try { parseFilters(message.filters); } catch {
@@ -151,7 +156,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.kind === "clear-history") {
       await historyStore.clear();
       readStats = createStatsReader(upstream, historyStore);
-      return { ok: true, data: { cleared: true } };
+      return { ok: true, protocol: STATS_PROTOCOL_VERSION, data: { cleared: true } };
     }
     const token = await session();
     const data = message.kind === "history-summary"
@@ -159,9 +164,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       : await readStats(message.kind, message.filters, token);
     await writes;
     ensureAccount(token);
-    return { ok: true, data };
+    return { ok: true, protocol: STATS_PROTOCOL_VERSION, data };
   })().then(respond, (error) => respond({
     ok: false,
+    protocol: STATS_PROTOCOL_VERSION,
     error: error instanceof AppError ? error.message : "Unable to read your statistics. Open Autodarts Statistics and retry.",
     code: error instanceof AppError ? error.code : "STATS_UNAVAILABLE",
   }));

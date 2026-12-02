@@ -144,7 +144,7 @@ test("history reads past a long overlapping match and cuts by leg completion", a
   const recent = match("recent", "2026-10-15T12:00:00Z");
   const middle = match("middle", "2026-10-14T12:00:00Z");
   const detail = { long, recent, middle };
-  const read = isolatedReader(async (path) => {
+  const { recent: read } = isolatedReader(async (path) => {
     if (path.includes("/filter?")) {
       const page = new URL(`http://local${path}`).searchParams.get("page");
       return page === "0"
@@ -184,7 +184,7 @@ test("history reads past a long overlapping match and cuts by leg completion", a
 });
 
 test("cached match summaries cannot cross account boundaries", async () => {
-  const read = isolatedReader(async (path) =>
+  const { recent: read } = isolatedReader(async (path) =>
     path.includes("/filter?")
       ? {
           items: [
@@ -353,129 +353,75 @@ test("legs carry start time, own visit buckets, and out mode", () => {
   assert.equal(degraded.visits, null);
 });
 
-function rangeFixture(listing, details) {
-  const requested = { pages: [], details: [] };
-  const read = isolatedReader(async (path) => {
+test("full history indexes all pages before fetching details, including old and overlapping pages", async () => {
+  const oldDate = "2019-10-01T12:00:00Z";
+  const old = { id: "ancient", variant: "X01", finishedAt: oldDate };
+  const current = { id: "current", variant: "X01", finishedAt: "2026-10-01T12:00:00Z" };
+  const pages = [
+    [current, { id: "other-variant", variant: "Cricket", finishedAt: current.finishedAt }],
+    [current, old],
+  ];
+  const requested = { pages: [], ends: [], details: [] };
+  const { sync } = isolatedReader(async (path) => {
     if (path.includes("/filter?")) {
-      const page = new URL(`http://local${path}`).searchParams.get("page");
+      const params = new URL(`http://local${path}`).searchParams;
+      if (params.get("sort") === "finished_at") return { items: [old] };
+      const page = Number(params.get("page"));
       requested.pages.push(page);
-      return listing[Number(page)] ?? { items: [], last: true };
+      requested.ends.push(params.get("end"));
+      assert.equal(params.get("begin"), null);
+      return { items: pages[page], total_pages: 2, last: true };
     }
     const id = path.split("/").at(-2);
     requested.details.push(id);
-    return details[id];
+    return match(id, id === old.id ? oldDate : current.finishedAt);
   });
-  return { read, requested };
+  assert.equal((await sync("my-user", {})).listed, false);
+  assert.equal((await sync("my-user", {})).listed, true);
+  assert.deepEqual(requested.pages, [0, 1]);
+  assert.ok(requested.ends[0]);
+  assert.equal(requested.ends[0], requested.ends[1]);
+  assert.deepEqual(requested.details, []);
+  const complete = await sync("my-user", {});
+  assert.deepEqual(requested.details, ["current", "ancient"]);
+  assert.equal(complete.processed, 2);
+  assert.equal(complete.games.get("ancient-leg").finishedAt, oldDate);
+});
+
+for (const blocked of [false, true]) {
+  test(blocked ? "unreachable older matches are reported as incomplete" : "a last page in March does not hide older listed matches", async () => {
+    const march = { id: "march", variant: "X01", finishedAt: "2026-03-02T12:00:00.000Z" };
+    const older = { id: "older", variant: "X01", finishedAt: "2019-09-15T12:00:00.000Z" };
+    const requestedDetails = [];
+    const { sync } = isolatedReader(async (path) => {
+      if (path.includes("/filter?")) {
+        const params = new URL(`https://test.invalid${path}`).searchParams;
+        if (params.get("sort") === "finished_at") return { items: [older] };
+        const matches = !blocked && params.get("end") === march.finishedAt ? [march, older] : [march];
+        return { items: matches, total_pages: 1 };
+      }
+      const id = path.split("/").at(-2);
+      requestedDetails.push(id);
+      return match(id, id === march.id ? march.finishedAt : older.finishedAt);
+    });
+    const partial = await sync("my-user", {});
+    assert.equal(partial.listed, false);
+    const indexed = await sync("my-user", {});
+    assert.equal(indexed.listed, true);
+    assert.equal(indexed.coverageLimited, blocked);
+    assert.equal(indexed.oldest, Date.parse(blocked ? march.finishedAt : older.finishedAt));
+    const synced = await sync("my-user", {});
+    assert.equal(synced.games.has("older-leg"), !blocked);
+    assert.deepEqual(requestedDetails, blocked ? ["march"] : ["march", "older"]);
+  });
 }
 
-test("range reading includes exact UTC boundaries and excludes legs outside", async () => {
-  const details = {
-    before: match("before", "2026-10-04T23:59:59.999Z"),
-    "start-edge": match("start-edge", "2026-10-05T00:00:00.000Z"),
-    inside: match("inside", "2026-10-08T12:00:00Z"),
-    "end-edge": match("end-edge", "2026-10-10T23:59:59.999Z"),
-    after: match("after", "2026-10-11T00:00:00.000Z"),
-  };
-  const listing = [
-    {
-      items: [
-        { id: "after", variant: "X01", finishedAt: "2026-10-11T00:00:00.000Z", createdAt: "2026-10-11T00:00:00.000Z" },
-        { id: "end-edge", variant: "X01", finishedAt: "2026-10-10T23:59:59.999Z" },
-        { id: "inside", variant: "X01", finishedAt: "2026-10-08T12:00:00Z" },
-        { id: "start-edge", variant: "X01", finishedAt: "2026-10-05T00:00:00.000Z" },
-        { id: "before", variant: "X01", finishedAt: "2026-10-04T23:59:59.999Z" },
-      ],
-      last: true,
-    },
-  ];
-  const { read, requested } = rangeFixture(listing, details);
-  const result = await read("my-user", {}, { start: "2026-10-05", end: "2026-10-10" });
-  assert.deepEqual(
-    result.legs.map((leg) => leg.gameId),
-    ["end-edge-leg", "inside-leg", "start-edge-leg"],
-  );
-  // The match created after the range end never needed its detail fetch.
-  assert.ok(!requested.details.includes("after"));
-  assert.equal(result.coverage.historyExhausted, true);
-});
-
-test("range reading scans long overlapping matches and skips ones created after the range", async () => {
-  const overlap = match("overlap", "2026-10-12T12:00:00Z");
-  const earlyLeg = match("overlap", "2026-10-08T12:00:00Z");
-  earlyLeg.games[0].id = "overlap-early-leg";
-  earlyLeg.legStats[0].stats.forEach((stats) => (stats.gameId = "overlap-early-leg"));
-  overlap.games.push(earlyLeg.games[0]);
-  overlap.legStats[0].stats.push(...earlyLeg.legStats[0].stats);
-  const details = {
-    overlap,
-    inside: match("inside", "2026-10-07T12:00:00Z"),
-    "late-created": match("late-created", "2026-10-13T12:00:00Z"),
-  };
-  const listing = [
-    {
-      items: [
-        { id: "late-created", variant: "X01", finishedAt: "2026-10-13T12:00:00Z", createdAt: "2026-10-12T12:00:00Z" },
-        { id: "overlap", variant: "X01", finishedAt: "2026-10-12T12:00:00Z", createdAt: "2026-09-01T12:00:00Z" },
-        { id: "inside", variant: "X01", finishedAt: "2026-10-07T12:00:00Z" },
-      ],
-      last: true,
-    },
-  ];
-  const { read, requested } = rangeFixture(listing, details);
-  const result = await read("my-user", {}, { start: "2026-10-05", end: "2026-10-10" });
-  assert.deepEqual(
-    result.legs.map((leg) => leg.gameId),
-    ["overlap-early-leg", "inside-leg"],
-  );
-  assert.ok(requested.details.includes("overlap"));
-  assert.ok(!requested.details.includes("late-created"));
-});
-
-test("range reading paginates until listed completions are all older than the range", async () => {
-  const details = {
-    newest: match("newest", "2026-10-20T12:00:00Z"),
-    middle: match("middle", "2026-10-15T12:00:00Z"),
-    ancient: match("ancient", "2026-10-01T12:00:00Z"),
-  };
-  const listing = [
-    {
-      items: [
-        { id: "newest", variant: "X01", finishedAt: "2026-10-20T12:00:00Z" },
-        { id: "middle", variant: "X01", finishedAt: "2026-10-15T12:00:00Z" },
-      ],
-      last: false,
-    },
-    {
-      items: [{ id: "ancient", variant: "X01", finishedAt: "2026-10-01T12:00:00Z" }],
-      last: false,
-    },
-  ];
-  const { read, requested } = rangeFixture(listing, details);
-  const result = await read("my-user", {}, { start: "2026-10-10", end: "2026-10-25" });
-  assert.deepEqual(
-    result.legs.map((leg) => leg.gameId),
-    ["newest-leg", "middle-leg"],
-  );
-  // Stopped by the older-than-range page, not by exhaustion or a page cap.
-  assert.deepEqual(requested.pages, ["0", "1"]);
-  assert.equal(result.coverage.historyExhausted, false);
-});
-
-test("range reading rejects invalid date ranges before any fetch", async () => {
-  let calls = 0;
-  const read = isolatedReader(async () => {
-    calls++;
-    return { items: [], last: true };
-  });
-  await assert.rejects(
-    read("my-user", {}, { start: "2026-10-10", end: "2026-10-05" }),
-    /date range is invalid/,
-  );
-  await assert.rejects(
-    read("my-user", {}, { start: "soon", end: "2026-10-05" }),
-    /date range is invalid/,
-  );
-  assert.equal(calls, 0);
+test("full history reports a repeated page rather than looping or claiming completion", async () => {
+  const { sync } = isolatedReader(async () => ({
+    items: [{ id: "repeated", variant: "X01" }],
+  }));
+  await sync("my-user", {});
+  await assert.rejects(sync("my-user", {}), /pagination did not advance/);
 });
 
 test("finishing replays 36 to 18 to 9 with within-visit and next-visit setup darts", () => {

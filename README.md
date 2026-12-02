@@ -24,8 +24,9 @@ The extension uses the account signed into Autodarts in that Chrome profile. You
 - When a new session is needed, the extension opens Statistics or reloads an existing Statistics tab. It never reloads your match tab.
 - Autodarts owns session renewal. The extension observes only the short-lived access token the website sends; it never reads or submits the refresh token.
 - After switching Autodarts accounts, load Statistics for the new account. Observing the new account clears the previous dashboard and loads fresh data.
-- Recent form and ten-leg groups load independently of date-range analytics. The first full-history scan can take longer; later requests reuse account-scoped match summaries.
-- If detailed statistics cannot be calculated, the dashboard keeps recent form and groups available, shows the history error, and offers **Retry history analytics**.
+- The dashboard searches every available X01 history page, even when a date filter is selected. Opponents appear as pages arrive, before detailed leg statistics finish loading.
+- The sync shows how many matches have been found and checked. If it stops, retry to continue; completed match details already saved locally are reused.
+- **All time** shows the oldest X01 match Autodarts returned. If Autodarts lists an older date than the synced results, the dashboard checks that older date range and reports any remaining gap.
 - Completed normalized match summaries are saved in this Chrome profile, separately for each Autodarts account. Reloading the extension reuses saved matches instead of downloading every detail again. Login credentials are not part of this database.
 - **Clear all saved match history** removes local summaries for every account on this device, without deleting Autodarts records or signing anyone out. A later Refresh saves history again. Clear then refresh if an old match was corrected without its completion timestamp changing.
 
@@ -34,6 +35,7 @@ The extension uses the account signed into Autodarts in that Chrome profile. You
 This release is installed manually, not through the Chrome Web Store, so it does **not** auto-update.
 
 To update: download the new release, replace the files in the same extracted folder, open `chrome://extensions`, click the extension's reload button, and reopen its dashboard. If you move the folder, remove the old installation and load the new folder instead.
+  Refreshing the dashboard alone does not reload the extension background. If the dashboard offers **Reload extension**, use it and reopen The Oche.
 
 To remove: click **Remove** on its card in `chrome://extensions`. Removing the extension does not sign you out of Autodarts.
 
@@ -43,18 +45,19 @@ To remove: click **Remove** on its card in `chrome://extensions`. Removing the e
 - **Separate groups of 10:** last 10 legs, previous 10 (11–20), previous 10 (21–30), and so on, newest first. Groups do not overlap and are not daily buckets or rolling averages. An incomplete oldest group shows its actual sample count.
 - **180 frequency:** select **180 frequency** in the grouped performance chart. Each bar is `100 × recorded 180s / recorded visits` for that ten-leg group. Tooltips and the data table show actual counts, visit totals, and covered legs. The window summary pools counts rather than averaging group rates. Missing visit data is excluded, not treated as zero; shortened finishing visits are included in recorded visits. Choose up to 500 legs for more history.
 - **Game plan:** individual-leg P10/median/P90, current versus previous window, momentum, descriptive practice signals, and top human opponents.
+- **Head to head:** search players you’ve faced in one-on-one X01. The match record shows the overall leader. The form chart shows who won more in each separate block of 10 decided matches, with the latest and previous blocks compared in the summary. The latest 10 matches list winners and scores. Matches without a recorded winner are listed but excluded from the win record and form chart.
 - **Activity and finishing:** locally calculated darts thrown, legs played/won, represented matches, recorded leg time, game-type mix, visit distribution, double-finish opportunities, best winning legs/checkouts, and original match links.
 - **Local double-out checkout %:** calculated from recorded leg hits and attempts, even when individual throw records are unavailable. Missing attempts remain unavailable, not 0%. Per-double breakdowns still need usable throw records.
 - **Whole-chain checkout efficiency:** compare all 20 double finishes and bull by estimated **actual darts needed to finish**, across visits. Lower is better. The model weights every follow-up by how often your recorded misses reach it; a weak D9 only penalizes starting on D18 in proportion to how often you reach that branch. Direct hit %, inside-single frequency, expected setup darts, and expandable per-score contributions explain each result.
-- **Date ranges:** all time (from 2021), 30 days, 90 days, or custom. These affect activity, finishing, and records—not the recent-leg groups or game plan.
+- **Date ranges:** all available history, 30 days, 90 days, or custom. These affect activity, head to head, finishing, and records—not the recent-leg groups or game plan.
 
 ### Statistical scope
 
 The overview preserves Autodarts' aggregate response. Grouped performance and the game plan use your completed X01 legs with a recorded winner and usable scoring data, including wins and losses. Abandoned/undecided legs and hosted games you did not play are excluded. Consequently the two sources can produce different averages.
 
-Date-range analytics scan **all matching history**, not the recent-leg sample. Legs are selected by their individual completion timestamps, inclusive of the requested UTC dates; a match can contribute only some of its legs. Each game is counted once. Fetch failures do not produce silently incomplete totals.
+Date-range analytics use the synced history, not the recent-leg sample. UTC date boundaries are inclusive. Head to head uses match completion dates and Autodarts' recorded match winners. Activity and finishing use leg completion dates, so a match can contribute only some of its legs. Sync failures are shown instead of presenting incomplete totals as final.
 
-Scoring is dart-weighted: `3 × total points / total darts`, not the mean of leg averages. Checkout rates pool hits and attempts; no attempts means unavailable, not zero. Percentiles use R7 interpolation over individual-leg averages. Opponent results are leg W–L, not match W–L; bots, unstable guest identities, and multiplayer games are excluded from opponent comparisons.
+Scoring is dart-weighted: `3 × total points / total darts`, not the mean of leg averages. Checkout rates pool hits and attempts; no attempts means unavailable, not zero. Percentiles use R7 interpolation over individual-leg averages. Game plan opponent results are leg W–L; head-to-head results are match W–L. Both exclude bots, unstable guest identities, and multiplayer encounters.
 
 Signals are descriptive heuristics, not significance tests or causal explanations. Small samples and mixed settings need caution. The separate leg-by-leg game-plan chart retains its trailing-25 curve; the main performance chart uses disjoint groups of 10.
 

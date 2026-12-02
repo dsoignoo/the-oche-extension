@@ -34,14 +34,14 @@ const listing = (completed = finished) => ({
 test("completed match summaries survive a fresh reader and database connection", async () => {
   const factory = new IDBFactory();
   const firstStore = createHistoryStore(factory);
-  const first = createHistoryReader(async (path) => path.includes("/filter?") ? listing() : detail(), firstStore);
+  const first = createHistoryReader(async (path) => path.includes("/filter?") ? listing() : detail(), firstStore).recent;
   await first("user-one", {}, 1);
   firstStore.close();
   const secondStore = createHistoryStore(factory);
   const second = createHistoryReader(async (path) => {
     if (path.includes("/filter?")) return listing();
     throw new Error("Saved completed match should not need another detail download");
-  }, secondStore);
+  }, secondStore).recent;
   const result = await second("user-one", {}, 1);
   assert.equal(result.legs[0].gameId, "leg-one");
   assert.equal(result.legs[0].points, 40);
@@ -56,7 +56,7 @@ test("a changed completion fingerprint replaces the saved match instead of retur
   const store = createHistoryStore(new IDBFactory());
   let completed = finished;
   const read = createHistoryReader(async (path) => path.includes("/filter?")
-    ? listing(completed) : detail(completed, completed !== finished), store);
+    ? listing(completed) : detail(completed, completed !== finished), store).recent;
   assert.equal((await read("user-one", {}, 1)).legs[0].darts, 1);
   completed = "2026-11-16T13:00:00.000Z";
   assert.equal((await read("user-one", {}, 1)).legs[0].darts, 2);
@@ -85,7 +85,7 @@ test("clearing saved history while a detail download is pending cannot repopulat
     if (path.includes("/match-two/")) return second;
     signalStarted();
     return download;
-  }, store);
+  }, store).recent;
   const reading = read("user-one", {}, 1);
   await started;
   await store.clear();

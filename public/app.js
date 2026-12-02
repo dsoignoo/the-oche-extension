@@ -1,6 +1,8 @@
 import { invalidateInsights, loadInsights } from "./insights.js";
 import { onSessionChanged, requestStats } from "./api.js";
 import { estimateRouteEfficiencies, MIN_ROUTE_SAMPLES } from "../finishing.mjs";
+import { analyzeHeadToHead, MATCH_FORM_WINDOW, RECENT_MATCHES } from "../head-to-head.mjs";
+import { EXTENSION_RELOAD_REQUIRED } from "../stats-protocol.mjs";
 
 const $ = (selector) => document.querySelector(selector);
 const number = (value, digits = 0) =>
@@ -38,8 +40,9 @@ const query = new URLSearchParams(location.search);
 let range = ["all", "30", "90", "custom"].includes(query.get("range"))
   ? query.get("range")
   : "all";
-let start = query.get("start") || "2021-01-01";
+let start = query.get("start") || "";
 let end = query.get("end") || today();
+if (range === "custom" && !start) range = "all";
 let data;
 let analysis;
 let analysisError = false;
@@ -52,6 +55,9 @@ let loadId = 0;
 let analyticsController;
 let analyticsLoadId = 0;
 let analyticsError;
+let selectedOpponentId = "";
+let displayedOpponent;
+let headToHeadChart;
 
 $("#range").value = range;
 $("#limit").value = ["25", "50", "100", "200", "250", "500"].includes(
@@ -66,9 +72,12 @@ $("#date-form").hidden = range !== "custom";
 function applyPreset() {
   if (range === "custom") return;
   end = today();
-  const from = new Date(`${end}T00:00:00Z`);
-  if (range !== "all") from.setUTCDate(from.getUTCDate() - Number(range) + 1);
-  start = range === "all" ? "2021-01-01" : from.toISOString().slice(0, 10);
+  start = "";
+  if (range !== "all") {
+    const from = new Date(`${end}T00:00:00Z`);
+    from.setUTCDate(from.getUTCDate() - Number(range) + 1);
+    start = from.toISOString().slice(0, 10);
+  }
   $("#start").value = start;
   $("#end").value = end;
   $("#end").setCustomValidity("");
@@ -521,9 +530,9 @@ function renderDoubles() {
     `Darts thrown with that double left to finish, not inferred aim. Hits / opportunities from ${number(coverage.doubleLegs)} of ${number(coverage.doubleEligibleLegs)} Double-out legs.`;
 }
 
-function matchLink(game) {
-  const label = `Open match from ${date(game.matchDate)}`;
-  return `<a class="match-link" href="https://play.autodarts.com/history/matches/${encodeURIComponent(game.matchId)}" target="_blank" rel="noreferrer" aria-label="${escape(label)}">↗</a>`;
+function matchLink(matchId, finishedAt) {
+  const label = `Open match from ${date(finishedAt)}`;
+  return `<a class="match-link" href="https://play.autodarts.com/history/matches/${encodeURIComponent(matchId)}" target="_blank" rel="noreferrer" aria-label="${escape(label)}">↗</a>`;
 }
 
 function renderBests() {
@@ -532,7 +541,7 @@ function renderBests() {
     (a.bestGames || [])
       .map(
         (game, index) =>
-          `<tr><td>${index + 1}</td><td>${escape(date(game.matchDate))}</td><td><strong>${number(game.numDarts)}</strong></td><td>${number(game.average, 2)}</td><td>${matchLink(game)}</td></tr>`,
+          `<tr><td>${index + 1}</td><td>${escape(date(game.matchDate))}</td><td><strong>${number(game.numDarts)}</strong></td><td>${number(game.average, 2)}</td><td>${matchLink(game.matchId, game.matchDate)}</td></tr>`,
       )
       .join("") ||
     '<tr><td colspan="5" class="empty-cell">No completed legs in this date range.</td></tr>';
@@ -548,7 +557,7 @@ function renderBests() {
             .map(
               (target) => `<span class="target-chip">${escape(target)}</span>`,
             )
-            .join("")}</td><td>${matchLink(game)}</td></tr>`,
+            .join("")}</td><td>${matchLink(game.matchId, game.matchDate)}</td></tr>`,
       )
       .join("") ||
     '<tr><td colspan="5" class="empty-cell">No checkouts in this date range.</td></tr>';
@@ -669,20 +678,234 @@ async function refreshSavedHistory() {
   }
 }
 
-function renderAnalytics() {
+const opponentName = (opponent) => opponent.names[0] ?? "Unnamed opponent";
+const matchRecord = (wins, losses) => wins + losses ? `${number(wins)}–${number(losses)}` : "—";
+const noWinner = (count) => count ? ` · ${number(count)} with no recorded winner` : "";
+
+function winnerName(won, opponent) {
+  return won === true ? "You" : won === false ? opponent : "Not recorded";
+}
+
+function formPeriod({ start, end }) {
+  const first = date(start);
+  const last = date(end);
+  return first === last ? last : `${first} – ${last}`;
+}
+
+function formLeader({ wins, losses }, opponent) {
+  return wins === losses ? "Even" : wins > losses ? "You" : opponent;
+}
+
+function renderMatchup(opponent, message = "Choose an opponent to compare your results.") {
+  const indexError = analyticsError && !data?.historyProgress?.listed;
+  $("#head-to-head-notice").hidden = !indexError && (!!opponent || !data?.headToHead);
+  $("#head-to-head-retry").hidden = !indexError;
+  $("#head-to-head-message").textContent = indexError
+    ? `Could not find all matches: ${analyticsError.message} Results only include matches found so far.`
+    : opponent ? "" : message;
+  if (opponent === displayedOpponent) return;
+  displayedOpponent = opponent;
+  $("#head-to-head-results").hidden = !opponent;
+  $("#head-to-head-table").replaceChildren();
+  const formRows = $("#head-to-head-form-rows");
+  formRows.replaceChildren();
+  headToHeadChart?.destroy();
+  headToHeadChart = undefined;
+  const cards = $("#head-to-head-cards");
+  const title = $("#head-to-head-matchup");
+  const canvas = $("#head-to-head-chart");
+  if (!opponent) {
+    cards.replaceChildren();
+    title.textContent = "";
+    canvas.removeAttribute("aria-label");
+    return;
+  }
+  const name = opponentName(opponent);
+  const safeName = escape(name);
+  const total = opponent.results.length;
+  const recent = Math.min(RECENT_MATCHES, total);
+  const latest = opponent.results[0];
+  const { wins, losses, form } = analyzeHeadToHead(opponent.results);
+  const currentForm = form.at(-1);
+  const previousForm = form.at(-2);
+  const prior = previousForm
+    ? ` · Prior ${number(previousForm.wins + previousForm.losses)}: ${matchRecord(previousForm.wins, previousForm.losses)}`
+    : "";
+  const lead = wins === losses
+    ? (wins ? "Tied on match wins" : "No recorded winners")
+    : `${wins > losses ? "You lead" : `${safeName} leads`} by ${number(Math.abs(wins - losses))}`;
+  cards.innerHTML = [
+    card("Your match record (W–L)", matchRecord(wins, losses), `<span>${lead}</span>`, "⚑", true),
+    card("Matches played", number(total),
+      `<span>${number(wins + losses)} decided${noWinner(total - wins - losses)}</span>`, "⇄"),
+    currentForm
+      ? card(`Last ${number(currentForm.wins + currentForm.losses)} decided (W–L)`,
+          matchRecord(currentForm.wins, currentForm.losses),
+          `<span>${escape(formLeader(currentForm, name))}${currentForm.wins === currentForm.losses ? "" : " had the edge"}${prior}</span>`, "↗")
+      : card("Recent match form (W–L)", "—", "<span>No recorded winners</span>", "↗"),
+    card("Latest match", latest.won === null ? "—" : latest.won ? "Won" : "Lost",
+      `<span>Winner: ${escape(winnerName(latest.won, name))} · ${date(latest.finishedAt)}</span>`, "↯"),
+  ].join("");
+  title.textContent = `Match form vs ${name}`;
+  $("#head-to-head-chart-caption").textContent =
+    `Each bar covers a separate block of ${MATCH_FORM_WINDOW} decided matches, oldest to newest. The oldest block may be shorter. Green above even: you won more. Blue below even: ${name} won more.`;
+  $("#head-to-head-recent-caption").textContent =
+    `Latest ${recent} ${recent === 1 ? "match" : "matches"} · score shown as You–${name}`;
+  $("#head-to-head-table").innerHTML = opponent.results.slice(0, recent).map(({ matchId, finishedAt, won, score }) => {
+    const winner = won === null ? "Not recorded"
+      : `<strong class="match-outcome${won ? "" : " opponent-win"}">${escape(winnerName(won, name))}</strong>`;
+    const matchScore = score ? `${number(score.you)}–${number(score.opponent)} ${score.unit}` : "—";
+    return `<tr><td>${date(finishedAt)}</td><td>${winner}</td><td>${matchScore}</td><td>${matchLink(matchId, finishedAt)}</td></tr>`;
+  }).join("");
+  $("#head-to-head-plot").hidden = !currentForm;
+  $("#head-to-head-form-data").hidden = !currentForm;
+  $("#head-to-head-no-winners").hidden = !!currentForm;
+  if (!currentForm) {
+    canvas.removeAttribute("aria-label");
+    return;
+  }
+  formRows.innerHTML = form.map((period) =>
+    `<tr><td>${formPeriod(period)}</td><td>${number(period.wins)}</td><td>${number(period.losses)}</td><td>${escape(formLeader(period, name))}</td></tr>`,
+  ).join("");
+  canvas.setAttribute("aria-label",
+    `Match win margins in separate blocks of up to ${MATCH_FORM_WINDOW} decided matches. Latest period: you won ${currentForm.wins}, ${name} won ${currentForm.losses}. Exact dates and counts are in Form by period.`);
+  headToHeadChart = new Chart(canvas, {
+    type: "bar",
+    data: {
+      labels: form.map(({ end }) => date(end)),
+      datasets: [{
+        data: form.map(({ wins, losses }) => wins - losses),
+        backgroundColor: ({ raw }) => raw > 0 ? "#2b7561" : raw < 0 ? "#466583" : "#7c8585",
+        borderRadius: 3,
+        borderSkipped: false,
+        maxBarThickness: 42,
+        minBarLength: 3,
+      }],
+    },
+    options: {
+      ...chartOptions,
+      plugins: {
+        ...chartOptions.plugins,
+        tooltip: {
+          ...chartOptions.plugins.tooltip,
+          callbacks: {
+            title: ([{ dataIndex }]) => formPeriod(form[dataIndex]),
+            label: ({ dataIndex }) => {
+              const period = form[dataIndex];
+              return [
+                `You: ${number(period.wins)} wins · ${name}: ${number(period.losses)} wins`,
+                `${number(period.wins + period.losses)} decided matches`,
+              ];
+            },
+          },
+        },
+      },
+      scales: {
+        ...chartOptions.scales,
+        x: {
+          ...chartOptions.scales.x,
+          title: { display: true, text: "Last match in each period (UTC)" },
+        },
+        y: {
+          ...chartOptions.scales.y,
+          min: -MATCH_FORM_WINDOW,
+          max: MATCH_FORM_WINDOW,
+          title: { display: true, text: "Your wins − opponent wins" },
+          grid: {
+            ...chartOptions.scales.y.grid,
+            color: ({ tick }) => tick.value === 0 ? "#9aafa4" : "#f0f3eb",
+          },
+          ticks: {
+            ...chartOptions.scales.y.ticks,
+            precision: 0,
+            callback: (value) => value === 0 ? "Even" : value > 0 ? `+${value}` : String(value),
+          },
+        },
+      },
+    },
+  });
+}
+
+function renderOpponentSearch() {
+  const opponents = data?.headToHead;
+  const select = $("#head-to-head-opponent");
+  select.replaceChildren(new Option("Choose an opponent", ""));
+  $("#head-to-head-controls").hidden = !opponents?.length;
+  if (!opponents?.length) {
+    renderMatchup(undefined, data?.historyProgress?.listed
+      ? "No completed one-on-one X01 matches against a registered player in this date range."
+      : "No one-on-one opponents found yet.");
+    return;
+  }
+  const term = $("#opponent-search").value.trim().toLocaleLowerCase();
+  const matches = term
+    ? opponents.filter(({ names }) => names.some((name) => name.toLocaleLowerCase().includes(term)))
+    : opponents;
+  const nameCounts = new Map();
+  for (const opponent of matches) {
+    const key = opponentName(opponent).toLocaleLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  for (const opponent of matches) {
+    const name = opponentName(opponent);
+    const suffix = nameCounts.get(name.toLocaleLowerCase()) > 1 ? ` · ${opponent.id}` : "";
+    const count = opponent.results.length;
+    select.add(new Option(`${name} · ${number(count)} ${count === 1 ? "match" : "matches"}${suffix}`, opponent.id));
+  }
+  select.disabled = matches.length === 0;
+  const opponent = matches.find(({ id }) => id === selectedOpponentId)
+    ?? (matches.length === 1 ? matches[0] : undefined);
+  if (opponent) select.value = selectedOpponentId = opponent.id;
+  renderMatchup(opponent, matches.length
+    ? "Choose an opponent to compare your results."
+    : data.historyProgress?.listed
+      ? "No opponents match that name in this date range."
+      : "No opponents match that name so far.");
+}
+
+function historySyncText(progress) {
+  if (!progress) return "Finding your match history…";
+  const { found, total, processed, listed, complete } = progress;
+  if (complete) {
+    const skipped = progress.skippedMatches
+      ? ` ${number(progress.skippedMatches)} had no personal leg details.` : "";
+    const oldest = progress.oldest ? ` Oldest match returned: ${date(progress.oldest)}.` : "";
+    const coverage = progress.coverageLimited
+      ? " Autodarts lists older matches but did not return them in the older date range." : "";
+    const status = progress.coverageLimited ? "History incomplete" : "History synced";
+    return `${status} · ${number(found)} X01 matches checked.${oldest}${skipped}${coverage}`;
+  }
+  if (listed) return `Saving match details · ${number(processed)} of ${number(found)} X01 matches checked.`;
+  const count = total >= found && total > 0 ? `${number(found)} of ${number(total)}` : number(found);
+  return `Finding older matches · ${count} X01 matches found.`;
+}
+
+function renderAnalytics(refreshOpponents = true) {
   const hasAnalytics = !!data.analytics;
+  const progress = data.historyProgress;
+  const syncText = historySyncText(progress);
+  const scope = data.filters.start === null
+    ? "All time"
+    : `${date(data.filters.start)} – ${date(data.filters.end)} (UTC)`;
   $("#footer-range").textContent = hasAnalytics
-    ? `${date(data.filters.start)} – ${date(data.filters.end)} (UTC)`
-    : analyticsError ? "Date-range statistics unavailable" : "Calculating date-range statistics…";
+    ? scope
+    : analyticsError ? "Date-range statistics unavailable" : "Syncing match history…";
   $("#analytics-notice").hidden = hasAnalytics;
   $("#analytics-message").textContent = analyticsError
-    ? `Detailed statistics unavailable: ${analyticsError.message} Recent form is still available; recent-leg analysis loads independently.`
-    : "Calculating date-range statistics from your match history. The first load may take a while.";
+    ? `History sync paused: ${analyticsError.message} Recent form is still available.`
+    : syncText;
   $("#analytics-retry").hidden = !analyticsError;
   $("#analytics-source").hidden = !hasAnalytics;
   $("#analytics-source").textContent = hasAnalytics
-    ? `${number(data.analytics.numLegsPlayed)} completed X01 legs · calculated locally from match history · selected date range (UTC)`
+    ? `${number(data.analytics.numLegsPlayed)} completed X01 legs in range · ${syncText}`
     : "";
+  $("#head-to-head-scope").textContent = `Completed one-on-one X01 matches · ${scope}`;
+  $("#head-to-head-progress").textContent = analyticsError
+    ? progress?.listed
+      ? `${number(progress.found)} X01 matches found. Saving leg details paused; see Performance to retry.`
+      : `Match search paused after finding ${number(progress?.found ?? 0)} X01 matches.`
+    : syncText + (progress?.listed ? "" : " Opponents appear as matches are found.");
+  if (refreshOpponents) renderOpponentSearch();
   for (const selector of ["#activity-panel", "#records-strip", "#finishing", "#routes", "#bests"])
     $(selector).hidden = !hasAnalytics;
   for (const target of ["finishing", "bests"])
@@ -701,7 +924,7 @@ function renderAnalytics() {
   }
 }
 
-async function loadAnalytics() {
+async function loadAnalytics({ refresh = false } = {}) {
   const id = ++analyticsLoadId;
   analyticsController?.abort();
   analyticsController = new AbortController();
@@ -709,18 +932,31 @@ async function loadAnalytics() {
   analyticsError = undefined;
   renderAnalytics();
   try {
-    const payload = await requestStats("analytics", {
-      start: data.filters.start,
-      end: data.filters.end,
-    }, { signal: analyticsController.signal });
-    if (id !== analyticsLoadId || !data) return;
-    data.analytics = payload;
+    while (id === analyticsLoadId) {
+      const payload = await requestStats("analytics", {
+        ...data.filters,
+        indexKey: data.historyIndexKey,
+        refresh,
+      }, { signal: analyticsController.signal });
+      if (id !== analyticsLoadId || !data) return;
+      refresh = false;
+      data.historyIndexKey = payload.indexKey;
+      data.historyProgress = payload.progress;
+      if (payload.headToHead !== undefined) data.headToHead = payload.headToHead;
+      data.analytics = payload.analytics ?? null;
+      renderAnalytics(payload.headToHead !== undefined);
+      if (payload.progress.complete) break;
+    }
   } catch (error) {
     if (id !== analyticsLoadId || error.name === "AbortError") return;
+    if (error.code === EXTENSION_RELOAD_REQUIRED) {
+      showStatsError(error);
+      return;
+    }
     analyticsError = error;
+    renderAnalytics();
   } finally {
-    if (id === analyticsLoadId && data) renderAnalytics();
-    if (id === analyticsLoadId && data) refreshSavedHistory();
+    if (id === analyticsLoadId && data && !$("#dashboard").hidden) refreshSavedHistory();
   }
 }
 
@@ -742,17 +978,34 @@ function render() {
   renderAnalytics();
 }
 
-async function load({ reloadInsights = true, forceInsights = false } = {}) {
+function showStatsError(error) {
+  const reload = error.code === EXTENSION_RELOAD_REQUIRED;
+  const signIn = /auth|sign.?in|unauthor|session/i.test(error.code || "");
+  $("#dashboard").hidden = true;
+  $("#error-panel").hidden = false;
+  $("#stats-error-label").textContent = reload ? "EXTENSION UPDATE" : signIn ? "SIGN IN NEEDED" : "STATISTICS UNAVAILABLE";
+  $("#stats-error-title").textContent = reload ? "Reload The Oche to apply the update." : "Let’s get your stats connected.";
+  $("#error-message").textContent = signIn ? "Sign in on the Autodarts Statistics page, then retry." : error.message;
+  $("#retry").hidden = reload;
+  $("#reload-extension").hidden = !reload;
+  $("#error-sign-in").hidden = reload;
+  $("#error-login-note").hidden = reload;
+  $("#connection-state").classList.remove("connected");
+  $("#connection-state").textContent = "Disconnected";
+  $("#updated").textContent = reload ? "Extension reload needed" : "Statistics unavailable";
+}
+
+async function load({ reloadInsights = true, forceInsights = false, refreshHistory = forceInsights } = {}) {
   const id = ++loadId;
   analyticsLoadId += 1;
   analyticsController?.abort();
   controller?.abort();
   controller = new AbortController();
   applyPreset();
+  const bounds = range === "all" ? {} : { start, end };
   const params = new URLSearchParams({
     limit: $("#limit").value,
-    start,
-    end,
+    ...bounds,
     interval: "daily",
   });
   $("#error-panel").hidden = true;
@@ -770,8 +1023,7 @@ async function load({ reloadInsights = true, forceInsights = false } = {}) {
       "dashboard",
       {
         limit: params.get("limit"),
-        start,
-        end,
+        ...bounds,
         interval: "daily",
       },
       { signal: controller.signal },
@@ -787,18 +1039,10 @@ async function load({ reloadInsights = true, forceInsights = false } = {}) {
     history.replaceState(null, "", `?${params}${location.hash}`);
     if (reloadInsights)
       loadRecentAnalysis({ force: forceInsights });
-    loadAnalytics();
+    loadAnalytics({ refresh: refreshHistory });
   } catch (error) {
     if (id !== loadId || error.name === "AbortError") return;
-    $("#dashboard").hidden = true;
-    $("#error-panel").hidden = false;
-    $("#error-message").textContent = /auth|sign.?in|unauthor|session/i.test(
-      error.code || "",
-    )
-      ? "Sign in on the Autodarts Statistics page, then retry."
-      : error.message;
-    $("#connection-state").textContent = "Disconnected";
-    $("#updated").textContent = "Statistics unavailable";
+    showStatsError(error);
   } finally {
     if (id === loadId) {
       $("#notice").hidden = true;
@@ -815,14 +1059,33 @@ $("#refresh").addEventListener("click", () =>
 $("#retry").addEventListener("click", () =>
   load({ reloadInsights: true, forceInsights: true }),
 );
+$("#reload-extension").addEventListener("click", () => chrome.runtime.reload());
 $("#analytics-retry").addEventListener("click", loadAnalytics);
+$("#head-to-head-retry").addEventListener("click", loadAnalytics);
+$("#opponent-search").addEventListener("input", renderOpponentSearch);
+$("#head-to-head-opponent").addEventListener("change", (event) => {
+  selectedOpponentId = event.target.value;
+  renderMatchup(data?.headToHead?.find(({ id }) => id === selectedOpponentId));
+});
 $("#clear-history").addEventListener("click", async () => {
   if (!confirm("Delete saved match summaries for all accounts on this device? Your Autodarts records and login are not changed. Refreshing stats will save history again.")) return;
   $("#clear-history").disabled = true;
+  const id = ++analyticsLoadId;
+  analyticsController?.abort();
   try {
     await requestStats("clear-history", {});
+    if (id === analyticsLoadId && data) {
+      data.historyIndexKey = data.historyProgress = data.headToHead = undefined;
+      data.analytics = null;
+      analyticsError = new Error("Saved history was cleared. Refresh stats to load it again.");
+      renderAnalytics();
+    }
     await refreshSavedHistory();
   } catch (error) {
+    if (id === analyticsLoadId && data && !data.analytics) {
+      analyticsError = error;
+      renderAnalytics();
+    }
     $("#saved-history-status").textContent = `Could not clear saved history: ${error.message}`;
   } finally {
     $("#clear-history").disabled = false;
@@ -836,9 +1099,12 @@ $("#limit").addEventListener("change", () => {
   load();
 });
 $("#range").addEventListener("change", () => {
-  range = $("#range").value;
-  $("#date-form").hidden = range !== "custom";
-  if (range !== "custom") load({ reloadInsights: false });
+  const preset = $("#range").value;
+  $("#date-form").hidden = preset !== "custom";
+  if (preset !== "custom") {
+    range = preset;
+    load({ reloadInsights: false });
+  }
 });
 $("#date-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -851,6 +1117,7 @@ $("#date-form").addEventListener("submit", (event) => {
   }
   start = $("#start").value;
   end = $("#end").value;
+  range = "custom";
   load({ reloadInsights: false });
 });
 for (const input of [$("#start"), $("#end")])
@@ -888,6 +1155,9 @@ function resetForAccountSwitch() {
   controller = undefined;
   data = undefined;
   analysis = undefined;
+  selectedOpponentId = "";
+  $("#opponent-search").value = "";
+  renderOpponentSearch();
   analysisError = false;
   trend?.destroy();
   trend = undefined;
@@ -908,4 +1178,4 @@ function resetForAccountSwitch() {
 }
 
 onSessionChanged(resetForAccountSwitch);
-load();
+load({ refreshHistory: true });

@@ -37,6 +37,9 @@
         <a class="nav-link" href="#performance"
           ><span aria-hidden="true">↗</span> Performance</a
         >
+        <a class="nav-link" href="#head-to-head"
+          ><span aria-hidden="true">⇄</span> Head to head</a
+        >
         <a class="nav-link" href="#finishing"
           ><span aria-hidden="true">◎</span> Finishing</a
         >
@@ -96,19 +99,20 @@
           Loading your statistics through the extension.
         </div>
         <section id="error-panel" class="error-panel" hidden role="alert">
-          <span class="eyebrow">SIGN IN NEEDED</span>
-          <h2>Let’s get your stats connected.</h2>
+          <span class="eyebrow" id="stats-error-label">SIGN IN NEEDED</span>
+          <h2 id="stats-error-title">Let’s get your stats connected.</h2>
           <p id="error-message"></p>
           <div class="error-actions">
-            <button id="retry" class="button primary">Retry</button
-            ><a
+            <button id="retry" class="button primary" type="button">Retry</button>
+            <button id="reload-extension" class="button primary" type="button" hidden>Reload extension</button>
+            <a id="error-sign-in"
               href="https://play.autodarts.com/statistics?mode=x01&legs=100&interval=daily"
               target="_blank"
               rel="noreferrer"
               >Open Autodarts Statistics ↗</a
             >
           </div>
-          <small
+          <small id="error-login-note"
             >Login tokens stay in browser memory only. Normalized match history
             is saved locally on this device; passwords and refresh tokens are
             never saved by the extension. Open Autodarts Statistics to sign in.</small
@@ -178,7 +182,7 @@
                 <p class="eyebrow">THE BIGGER PICTURE</p>
                 <h2 id="analytics-title">Performance in groups of 10</h2>
                 <p>
-                  Recent-leg groups · date range applies to activity and records only
+                  Recent-leg groups · date range applies to the detailed stats only
                 </p>
               </div>
               <label class="inline-control"
@@ -274,6 +278,80 @@
               </article>
             </div>
             <div class="records-strip" id="records-strip"></div>
+          </section>
+          <section
+            id="head-to-head"
+            class="head-to-head-section"
+            aria-labelledby="head-to-head-title"
+          >
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">RIVALRY TRACKER</p>
+                <h2 id="head-to-head-title">Head to head</h2>
+                <p id="head-to-head-scope"></p>
+              </div>
+              <a class="range-link" href="#range">Change date range ↑</a>
+            </div>
+            <p id="head-to-head-progress" class="history-sync-note" role="status">Finding your match history…</p>
+            <div id="head-to-head-controls" class="head-to-head-controls" hidden>
+              <label
+                >Search opponent<input
+                  type="search"
+                  id="opponent-search"
+                  placeholder="Type an opponent’s name"
+                  autocomplete="off"
+                /></label
+              >
+              <label>Opponent<select id="head-to-head-opponent"></select></label>
+            </div>
+            <div id="head-to-head-notice" class="notice" hidden>
+              <p id="head-to-head-message" role="status"></p>
+              <button id="head-to-head-retry" class="button" type="button" hidden>Resume history sync</button>
+            </div>
+            <div id="head-to-head-results" hidden>
+              <div class="metric-grid" id="head-to-head-cards"></div>
+              <article class="panel head-to-head-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h3 id="head-to-head-matchup"></h3>
+                    <p id="head-to-head-chart-caption"></p>
+                  </div>
+                </div>
+                <div class="chart-wrap" id="head-to-head-plot">
+                  <canvas id="head-to-head-chart" role="img"></canvas>
+                </div>
+                <details class="chart-data" id="head-to-head-form-data" hidden>
+                  <summary>Form by period</summary>
+                  <div class="table-scroll">
+                    <table>
+                      <caption class="sr-only">Head-to-head match form by period, oldest first</caption>
+                      <thead>
+                        <tr><th>Period (UTC)</th><th>Your wins</th><th>Opponent wins</th><th>Edge</th></tr>
+                      </thead>
+                      <tbody id="head-to-head-form-rows"></tbody>
+                    </table>
+                  </div>
+                </details>
+                <p id="head-to-head-no-winners" class="scope-note" hidden>No match winners were recorded in this date range.</p>
+              </article>
+              <article class="panel head-to-head-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h3>Recent match winners</h3>
+                    <p id="head-to-head-recent-caption"></p>
+                  </div>
+                </div>
+                <div class="table-scroll">
+                  <table>
+                    <caption class="sr-only">Latest head-to-head matches, newest first</caption>
+                    <thead>
+                      <tr><th>Completed (UTC)</th><th>Winner</th><th>Score</th><th>Match</th></tr>
+                    </thead>
+                    <tbody id="head-to-head-table"></tbody>
+                  </table>
+                </div>
+              </article>
+            </div>
           </section>
           <section
             class="finishing-grid"

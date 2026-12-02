@@ -1,3 +1,5 @@
+import { normalizeMatchResult } from "./head-to-head.mjs";
+
 const VISIT_FIELDS = [
   "less60",
   "plus60",
@@ -12,6 +14,7 @@ const DOUBLE_TARGETS = [
 ];
 const PAGE_SIZE = 50;
 const DETAIL_CONCURRENCY = 4;
+const SYNC_BATCH_SIZE = DETAIL_CONCURRENCY * 4;
 const MAX_CACHED_MATCHES = 500;
 const finite = (value) => Number.isFinite(value) && value >= 0;
 const optional = (value) => (finite(value) ? value : null);
@@ -380,6 +383,7 @@ export function createHistoryReader(fetchJson, historyStore) {
   // The bounded memory layer also deduplicates concurrent detail downloads.
   const matches = new Map();
   const pending = new Map();
+  let scan;
   const ttl = 5 * 60_000;
 
   function pruneCache() {
@@ -407,6 +411,7 @@ export function createHistoryReader(fetchJson, historyStore) {
       const detail = await fetchJson(
         `/as/v0/matches/${encodeURIComponent(match.id)}/stats`, token,
       );
+      if (detail === null) return { legs: [], skippedLegs: 0, skippedMatches: 1 };
       const value = normalizeMatch(detail, userId);
       await historyStore.put(userId, match.id, match.finishedAt, value, generation);
       return value;
@@ -422,23 +427,31 @@ export function createHistoryReader(fetchJson, historyStore) {
     }
   }
 
-  async function listPage(token, page) {
-    const response = await fetchJson(
-      `/as/v0/matches/filter?size=${PAGE_SIZE}&page=${page}&sort=-finished_at`,
-      token,
-    );
+  async function listPage(token, page, { end, variant, sort = "-finished_at", size = PAGE_SIZE } = {}) {
+    const query = new URLSearchParams({ size, page, sort });
+    if (variant) query.set("variant", variant);
+    if (end) query.set("end", end);
+    const response = await fetchJson(`/as/v0/matches/filter?${query}`, token);
     if (!Array.isArray(response.items))
-      throw new Error(
-        "Autodarts match listing has an unsupported response shape.",
-      );
+      throw new Error("Autodarts match listing has an unsupported response shape.");
     return response;
   }
 
+  function lastPage(response, page) {
+    return Number.isInteger(response.total_pages) && response.total_pages >= 0
+      ? page + 1 >= response.total_pages
+      : response.last === true;
+  }
+
   function markSeen(response, seenMatches) {
-    const unseen = response.items.filter((match) => !seenMatches.has(match.id));
+    const unseen = [];
+    for (const match of response.items) {
+      if (seenMatches.has(match.id)) continue;
+      seenMatches.add(match.id);
+      unseen.push(match);
+    }
     if (!unseen.length)
       throw new Error("Autodarts match pagination did not advance.");
-    for (const match of unseen) seenMatches.add(match.id);
     return unseen;
   }
 
@@ -476,7 +489,7 @@ export function createHistoryReader(fetchJson, historyStore) {
         for (const leg of result.legs) games.set(leg.gameId, leg);
       });
       pruneCache();
-      historyExhausted = response.last === true;
+      historyExhausted = lastPage(response, page);
       const ordered = [...games.values()].sort(newestFirst);
       // Match completion order is not necessarily leg completion order: a long
       // match can overlap shorter matches. Read until unseen matches cannot
@@ -497,88 +510,100 @@ export function createHistoryReader(fetchJson, historyStore) {
     };
   }
 
-  // A date-only boundary covers the whole UTC day; a boundary with a time is
-  // an exact instant. Both ends are inclusive.
-  function rangeBound(value, endOfDay) {
-    if (typeof value !== "string") return null;
-    const text = /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? `${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`
-      : value;
-    const parsed = Date.parse(text);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  async function collectRange(userId, token, start, end, generation) {
-    const startBound = rangeBound(start, false);
-    const endBound = rangeBound(end, true);
-    if (startBound === null || endBound === null || startBound > endBound)
-      throw new Error("Autodarts history date range is invalid.");
+  // Index results before downloading any details. A dashboard message advances
+  // one listing page or a bounded detail batch, not the entire Chrome worker job.
+  async function advanceScan(target, token) {
     pruneCache();
-    const games = new Map();
-    const seenMatches = new Set();
-    let skippedLegs = 0;
-    let skippedMatches = 0;
-    let historyExhausted = false;
-    let page = 0;
-    while (true) {
-      const response = await listPage(token, page);
-      if (!response.items.length) {
-        historyExhausted = true;
-        break;
+    if (!target.listed) {
+      const response = await listPage(token, target.page, { variant: "X01", end: target.end });
+      const finalPage = !response.items.length || lastPage(response, target.page);
+      if (finalPage && target.oldestAvailable === undefined && (target.matches.length || response.items.length)) {
+        // Match History uses this same oldest-first query to set its date picker.
+        // A descending page can be marked last before it reaches that match.
+        const { items: [oldest] } = await listPage(token, 0, { variant: "X01", sort: "finished_at", size: 1 });
+        const time = oldest?.variant === "X01" ? Date.parse(oldest.finishedAt) : NaN;
+        target.oldestAvailable = Number.isFinite(time) ? time : null;
       }
-      const unseen = markSeen(response, seenMatches);
-      const eligible = unseen.filter((match) => {
-        if (match.variant !== "X01") return false;
-        const finished = Date.parse(match.finishedAt);
-        if (Number.isFinite(finished) && finished < startBound) return false;
-        // A match created after the range end cannot contain in-range legs,
-        // but a long match created earlier may overlap the range: keep it.
-        const created = Date.parse(match.createdAt);
-        return !(Number.isFinite(created) && created > endBound);
-      });
-      await fetchDetails(eligible, userId, token, generation, (result) => {
-        skippedLegs += result.skippedLegs;
-        skippedMatches += result.skippedMatches;
-        for (const leg of result.legs) {
-          const completed = Date.parse(leg.finishedAt);
-          if (completed >= startBound && completed <= endBound)
-            games.set(leg.gameId, leg);
+      if (response.items.length) {
+        for (const match of markSeen(response, target.windowSeen ?? target.seenMatches)) {
+          if (match.variant !== "X01") continue;
+          if (target.windowSeen) {
+            if (target.seenMatches.has(match.id)) continue;
+            target.seenMatches.add(match.id);
+          }
+          const time = Date.parse(match.finishedAt);
+          if (Number.isFinite(time) && (target.oldest === null || time < target.oldest))
+            target.oldest = time;
+          target.matches.push({ id: match.id, finishedAt: match.finishedAt });
+          const result = normalizeMatchResult(match, target.userId);
+          if (result) target.matchups.push(result);
         }
-      });
-      // Large scans can touch hundreds of matches; keep the cache bounded.
-      pruneCache();
-      historyExhausted = response.last === true;
-      // Listings are newest finished first. Once every listed completion on a
-      // page is older than the range start, no unseen match can contain an
-      // in-range leg, because legs never outlive their match.
-      const allOlder = response.items.every((item) => {
-        const finished = Date.parse(item.finishedAt);
-        return Number.isFinite(finished) && finished < startBound;
-      });
-      if (historyExhausted || allOlder) break;
-      page++;
+      }
+      if (!target.windowSeen)
+        target.total = Number.isInteger(response.total) ? response.total : null;
+      target.page++;
+      target.revision++;
+      if (finalPage && target.oldestAvailable != null &&
+          (target.oldest === null || target.oldest > target.oldestAvailable)) {
+        if (target.oldest !== null && target.oldest < Date.parse(target.end)) {
+          // Include the boundary date again: distinct matches can finish at
+          // the same instant. Global IDs prevent double-counting that overlap.
+          target.end = new Date(target.oldest).toISOString();
+          target.page = 0;
+          target.total = null;
+          target.windowSeen = new Set();
+          return;
+        }
+        target.coverageLimited = true;
+      }
+      target.listed = finalPage;
+      return;
     }
-    return {
-      legs: [...games.values()].sort(newestFirst),
-      coverage: { historyExhausted, skippedLegs, skippedMatches },
-    };
+
+    await fetchDetails(
+      target.matches.slice(target.processed, target.processed + SYNC_BATCH_SIZE),
+      target.userId, token, target.generation,
+      (result) => {
+        target.processed++;
+        target.skippedLegs += result.skippedLegs;
+        target.skippedMatches += result.skippedMatches;
+        for (const leg of result.legs) target.games.set(leg.gameId, leg);
+      },
+    );
+    pruneCache();
   }
 
-  return function readHistory(userId, token, selector) {
+  async function sync(userId, token, refresh) {
     const generation = historyStore.generation;
-    const range = selector !== null && typeof selector === "object";
-    const key = range
-      ? `${userId}:range:${selector.start}:${selector.end}:${generation}`
-      : `${userId}:${selector}:${generation}`;
+    const complete = scan?.listed && scan.processed === scan.matches.length;
+    if (!scan || scan.userId !== userId || scan.generation !== generation || (refresh && complete)) {
+      scan = {
+        id: crypto.randomUUID(), userId, generation, end: new Date().toISOString(),
+        page: 0, revision: 0, listed: false, total: null, oldest: null,
+        coverageLimited: false, seenMatches: new Set(),
+        matches: [], matchups: [], games: new Map(), processed: 0,
+        skippedLegs: 0, skippedMatches: 0,
+      };
+    }
+    const target = scan;
+    if (!target.listed || target.processed < target.matches.length) {
+      target.pending ??= advanceScan(target, token).finally(() => {
+        target.pending = undefined;
+      });
+      await target.pending;
+    }
+    return target;
+  }
+
+  function recent(userId, token, limit) {
+    const generation = historyStore.generation;
+    const key = `${userId}:${limit}:${generation}`;
     if (!pending.has(key)) {
-      pending.set(
-        key,
-        (range
-          ? collectRange(userId, token, selector.start, selector.end, generation)
-          : collectRecent(userId, token, selector, generation)
-        ).finally(() => pending.delete(key)),
-      );
+      pending.set(key, collectRecent(userId, token, limit, generation)
+        .finally(() => pending.delete(key)));
     }
     return pending.get(key);
-  };
+  }
+
+  return { recent, sync };
 }

@@ -1,6 +1,7 @@
 // Messaging bridge to the extension background service worker.
 // The background owns the Autodarts session; this page never sees a token,
 // password, or refresh token.
+import { STATS_PROTOCOL_VERSION, EXTENSION_RELOAD_REQUIRED, RELOAD_EXTENSION_MESSAGE } from "../stats-protocol.mjs";
 
 const CONTEXT_ERROR =
   "The Oche dashboard must run inside its Chrome extension. Open it from the extension’s toolbar button.";
@@ -40,9 +41,15 @@ export function requestStats(kind, filters, { signal } = {}) {
     signal?.addEventListener("abort", onAbort, { once: true });
     let sent = true;
     try {
-      chrome.runtime.sendMessage({ type: "stats", kind, filters }, (reply) => {
+      chrome.runtime.sendMessage({ type: "stats", protocol: STATS_PROTOCOL_VERSION, kind, filters }, (reply) => {
         if (chrome.runtime.lastError) {
           finish(reject, new Error(BACKGROUND_ERROR));
+          return;
+        }
+        if (reply && reply.protocol !== STATS_PROTOCOL_VERSION) {
+          const error = new Error(RELOAD_EXTENSION_MESSAGE);
+          error.code = EXTENSION_RELOAD_REQUIRED;
+          finish(reject, error);
           return;
         }
         if (!reply || reply.ok !== true) {
