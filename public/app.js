@@ -1127,9 +1127,10 @@ for (const button of document.querySelectorAll("[data-chart]"))
     }
     renderTrend();
   });
-for (const link of document.querySelectorAll(".nav-link"))
+const sectionLinks = document.querySelectorAll(".section-nav .nav-link");
+for (const link of sectionLinks)
   link.addEventListener("click", () => {
-    document.querySelectorAll(".nav-link").forEach((other) => {
+    sectionLinks.forEach((other) => {
       other.classList.toggle("active", other === link);
       if (other === link) other.setAttribute("aria-current", "location");
       else other.removeAttribute("aria-current");

@@ -101,6 +101,96 @@ small {
 [hidden] {
   display: none !important;
 }
+.challonge-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin: 0 0 20px;
+}
+.challonge-panel summary {
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 650;
+}
+.challonge-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  margin: 12px 0;
+}
+.challonge-form .challonge-form {
+  flex-basis: 100%;
+  margin: 0;
+}
+.challonge-form label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.challonge-form #challonge-review {
+  flex-basis: 100%;
+}
+.challonge-help {
+  color: var(--muted);
+  font-size: 12px;
+}
+.challonge-help a {
+  color: var(--green);
+  text-decoration: underline;
+}
+.league-tools {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding: 12px 0 0;
+}
+.league-tools > summary {
+  font-size: 14px;
+}
+.league-tools fieldset {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 6px 0;
+}
+.league-tools textarea {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.league-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.league-choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#league-preview, #league-summary {
+  margin: 8px 0;
+}
+#league-stats-wrap {
+  overflow-x: auto;
+}
+.league-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.league-table caption, .league-table th, .league-table td {
+  padding: 8px;
+  text-align: left;
+}
+.league-table th, .league-table td {
+  border-bottom: 1px solid var(--line);
+}
 .sidebar {
   width: 222px;
   position: fixed;
@@ -150,6 +240,15 @@ small {
 .sidebar nav {
   display: grid;
   gap: 8px;
+}
+.sidebar .section-nav {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 10px;
+  gap: 3px;
+}
+.section-nav .nav-link {
+  padding-block: 9px;
 }
 .nav-link {
   display: flex;

@@ -1,12 +1,17 @@
 import { API, STATISTICS, accessFromRequest, usableAccess } from "./auth.mjs";
 import { createStatsReader, parseFilters } from "./stats.mjs";
 import { createHistoryStore } from "./history-store.mjs";
+import { ChallongeError, createChallongeBridge } from "./challonge.mjs";
+import { createChallongeKeyStore } from "./challonge-key.mjs";
+import { ROSTER_KEY, TOURNAMENT_KEY } from "./league.mjs";
+import { inviteNextFixture, lobbySender } from "./lobby.mjs";
 import { STATS_PROTOCOL_VERSION, EXTENSION_RELOAD_REQUIRED, RELOAD_EXTENSION_MESSAGE } from "./stats-protocol.mjs";
 
 class AppError extends Error {
-  constructor(message, code) {
+  constructor(message, code, httpStatus) {
     super(message);
     this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -104,11 +109,12 @@ function ensureAccount(token) {
     throw new AppError("Your Autodarts account changed. Reload your statistics.", "SESSION_CHANGED");
 }
 
-async function upstream(path, token) {
+async function upstream(path, token, method = "GET") {
   ensureAccount(token);
   let response;
   try {
     response = await fetch(`${API}${path}`, {
+      method,
       headers: { Authorization: token.header, Accept: "application/json" },
       credentials: "omit",
       cache: "no-store",
@@ -128,23 +134,92 @@ async function upstream(path, token) {
     throw new AppError("Your Autodarts session expired. Sign in on Statistics and retry.", "SESSION_EXPIRED");
   }
   if (response.status === 403)
-    throw new AppError("Autodarts denied access to these statistics (HTTP 403).", "ACCESS_DENIED");
-  if (response.status === 404 && /^\/as\/v0\/matches\/[^/]+\/stats$/.test(path))
+    throw new AppError("Autodarts denied access (HTTP 403).", "ACCESS_DENIED", 403);
+  if (response.status === 404 && method === "GET" && /^\/(?:as\/v0\/matches\/[^/]+\/stats|gs\/v0\/lobbies\/[^/]+)$/.test(path))
     return null;
   if (!response.ok)
-    throw new AppError(`Autodarts returned HTTP ${response.status}. Try again later.`, "UPSTREAM_ERROR");
-  return response.json();
+    throw new AppError(`Autodarts returned HTTP ${response.status}. Try again later.`, "UPSTREAM_ERROR", response.status);
+  return method === "GET" ? response.json() : undefined;
 }
 
-function dashboardSender(sender) {
+function pageSender(sender, page) {
   if (sender.id !== chrome.runtime.id || !sender.url) return false;
   const url = new URL(sender.url);
   return url.protocol === "chrome-extension:" &&
-    url.host === chrome.runtime.id && url.pathname === "/public/index.html";
+    url.host === chrome.runtime.id && url.pathname === `/public/${page}.html`;
+}
+
+const challonge = createChallongeBridge({
+  sessionStore: chrome.storage.session,
+  localStore: chrome.storage.local,
+  keyStore: createChallongeKeyStore(),
+  async currentAccount() {
+    await initialized;
+    await writes;
+    return state.userId;
+  },
+  async readAutodarts(path) {
+    const token = await session();
+    const response = await upstream(path, token);
+    await writes;
+    ensureAccount(token);
+    return { response, account: token.userId };
+  },
+});
+
+const inviting = new Set();
+
+async function lobbyAction(message, id) {
+  if (message.kind === "open") return openPage("tournaments");
+  const { [TOURNAMENT_KEY]: url, [ROSTER_KEY]: roster = [] } = await chrome.storage.local.get([TOURNAMENT_KEY, ROSTER_KEY]);
+  if (!url) throw new ChallongeError("Choose a Challonge tournament in The Oche first.");
+  if (message.kind === "next") return challonge({ kind: "next", url, refresh: message.refresh === true });
+  if (message.kind !== "invite" || typeof message.fixtureId !== "string")
+    throw new ChallongeError("Choose the next fixture before inviting players.");
+  if (message.lobbyId !== id) throw new ChallongeError("The lobby changed. Check the current lobby before inviting anyone.");
+  if (inviting.has(id)) throw new ChallongeError("Invites are already being checked for this lobby.");
+  inviting.add(id);
+  try {
+    await initialized;
+    await writes;
+    const access = usableAccess(state.access?.header);
+    if (!access) throw new ChallongeError("Open Autodarts Statistics to reconnect your account, then try again.");
+    const token = { ...access, revision: state.revision };
+    const { fixture } = await challonge({ kind: "next", url, refresh: true });
+    return await inviteNextFixture({
+      expected: message.fixtureId, fixture, roster, lobbyId: id, account: token.userId,
+      request: (path, method) => upstream(path, token, method),
+    });
+  } finally { inviting.delete(id); }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!dashboardSender(sender) || message?.type !== "stats") return;
+  if (message?.type === "oche-lobby") {
+    const id = lobbySender(sender, chrome.runtime.id);
+    if (!id) return;
+    lobbyAction(message, id).then(
+      (data) => respond({ ok: true, data }),
+      (error) => respond({
+        ok: false,
+        error: error instanceof ChallongeError || error instanceof AppError
+          ? error.message : "Could not check the league lobby. Refresh and try again.",
+      }),
+    );
+    return true;
+  }
+  if (message?.type === "challonge") {
+    if (!pageSender(sender, "tournaments")) return;
+    challonge(message).then(
+      (data) => respond({ ok: true, data }),
+      (error) => respond({
+        ok: false,
+        error: error instanceof ChallongeError || error instanceof AppError
+          ? error.message : "Could not sync with Challonge. Reload recent matches and retry.",
+      }),
+    );
+    return true;
+  }
+  if (message?.type !== "stats" || !pageSender(sender, "index")) return;
   (async () => {
     if (message.protocol !== STATS_PROTOCOL_VERSION)
       throw new AppError(RELOAD_EXTENSION_MESSAGE, EXTENSION_RELOAD_REQUIRED);
@@ -174,11 +249,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 
-chrome.action.onClicked.addListener(async () => {
-  const url = chrome.runtime.getURL("public/index.html");
-  const tabs = await chrome.tabs.query({ url: `${url}*` });
-  if (tabs.length) {
-    await chrome.tabs.update(tabs[0].id, { active: true });
-    await chrome.windows.update(tabs[0].windowId, { focused: true });
+async function openPage(page) {
+  const url = chrome.runtime.getURL(`public/${page}.html`);
+  const [tab] = await chrome.tabs.query({ url: `${url}*` });
+  if (tab) {
+    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
   } else await chrome.tabs.create({ url });
-});
+}
+chrome.action.onClicked.addListener(() => openPage("index"));

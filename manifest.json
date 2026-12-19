@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "The Oche — Autodarts Stats",
-  "version": "2.5.0",
+  "version": "2.8.2",
   "description": "Your private Autodarts dashboard: recent form, head-to-head trends, finishing, and personal highlights.",
   "minimum_chrome_version": "120",
   "permissions": ["webRequest", "storage"],
@@ -9,6 +9,7 @@
     "https://play.autodarts.com/*",
     "https://api.autodarts.com/*"
   ],
+  "optional_host_permissions": ["https://api.challonge.com/*"],
   "background": {
     "service_worker": "background.mjs",
     "type": "module"
@@ -16,7 +17,14 @@
   "action": {
     "default_title": "Open The Oche"
   },
+  "content_scripts": [
+    {
+      "matches": ["https://play.autodarts.com/*"],
+      "js": ["public/lobby.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.autodarts.com; object-src 'none'; base-uri 'none'; form-action 'none'"
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.autodarts.com https://api.challonge.com; object-src 'none'; base-uri 'none'; form-action 'none'"
   }
 }

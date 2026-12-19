@@ -1,6 +1,11 @@
 # The Oche — Autodarts Stats
 
-A Chrome extension that shows your own Autodarts X01 stats. No server, Node.js, OMP relay, password sharing, or account data bundled with the extension.
+A Chrome extension for Autodarts X01 stats and Challonge leagues. No server or password sharing required.
+
+- **Stats** tracks your form, opponents, finishing, and personal bests.
+- **Tournaments** manages your league roster, reports finished matches to Challonge, and shows tournament stats. The Autodarts lobby shows the next pairing and can invite those players.
+
+[Install](#install-and-use) · [Set up a league](#run-a-recurring-darts-league) · [Privacy and permissions](#privacy-and-permissions)
 
 ## Install and use
 
@@ -18,7 +23,7 @@ The extension uses the account signed into Autodarts in that Chrome profile. You
 
 ### Daily use and reconnecting
 
-- Click the extension icon to open or return to the dashboard.
+- Click the extension icon to open **Stats**. Use **Tournaments** for Challonge, saved friends, score reporting, and league statistics. The lobby’s **Open Tournaments** button opens that page directly.
 - Click **Refresh stats** after playing.
 - If prompted to sign in, finish signing in on Autodarts Statistics, return to the dashboard, and click **Retry**.
 - When a new session is needed, the extension opens Statistics or reloads an existing Statistics tab. It never reloads your match tab.
@@ -28,6 +33,33 @@ The extension uses the account signed into Autodarts in that Chrome profile. You
 - After the first sync, the dashboard checks for matches from the newest saved match onward and adds them to the local history. It does not list all the older matches again, even after you close Chrome. On an upgrade, The Oche builds the list once and reuses the match details already saved on this device.
 - **All time** shows the oldest X01 match Autodarts returned. If Autodarts lists an older date than the synced results, the dashboard checks that older date range and reports any remaining gap.
 - **Recheck all history** looks again for older, deleted, or corrected match listings without clearing saved details. **Clear all saved match history** removes the list and details for every account on this device without changing Autodarts records or login. Clear then refresh if old leg details were corrected without a change to the match's completion time.
+
+### Report results to Challonge
+
+1. Open **Tournaments** and paste your bracket URL (`https://challonge.com/your-tournament`). Enter your [Challonge organizer API key](https://challonge.com/settings/developer), click **Save key**, and allow access to the Challonge API.
+2. Click **Load recent matches** and choose a finished, two-player X01 result. Oche checks the latest 50 X01 matches, including matches with named local guests if Autodarts lists them.
+3. Check the player mapping and pick the exact fixture. The same pairing can appear in several rounds. Review the score and click **Confirm and post score**. Oche sends sets won for a set-based match, otherwise legs won. It does not finalize the tournament or change existing scores.
+4. If a submission was interrupted, load again and choose **Recheck submission**. Oche checks the original fixture before trying to post to it again.
+
+The optional Challonge permission is requested only when you use this feature. The organizer key survives Chrome restarts in Oche’s private extension storage, is not synced, and is sent only to `api.challonge.com`. Use **Remove saved key** to delete it or enter a replacement and click **Save key**. Removing the key does not delete the tournament URL, roster, or score receipts.
+
+### Run a recurring darts league
+
+- **Friends and name mappings:** Import a lineup from a past bracket, or add people directly. Save their usual Challonge names for future brackets and put different spellings in the alias fields. When reviewing a score, **Remember these names** saves the two Autodarts mappings you chose. Ambiguous names still require a manual choice.
+- **Set up a darts tournament:** Select who’s playing, a date, and how many times each pair meets. Oche appends the date to the league name and creates a Darts round robin with the selected entrants. Use **Start tournament** when everyone is ready. If setup is interrupted, retry with the same name, date, and lineup so Oche can resume the same bracket rather than creating another.
+- **Tournament statistics:** See played and remaining fixtures, W–L–T, and reported-score differential. For a score entered elsewhere, choose its Autodarts result and use **Link an existing score for stats**. Oche checks the players, winner, and score without changing the bracket. Matches posted or linked through Oche contribute dart-weighted three-dart averages, checkout rates, and 180s when Autodarts provides those details.
+
+Roster, aliases, league settings, and result links stay in this Chrome profile. They aren’t sent to a separate service or synced between computers.
+
+### Invite the next pairing from Autodarts
+
+Load the active bracket in Oche, then open an Autodarts custom lobby. In the lobby’s **Players** card, **Next league match** shows the first open, unscored fixture in Challonge’s suggested play order. Oche refreshes the pairing when you report a score; use **Lobby tools → Refresh** if a score was entered elsewhere.
+
+- **Hosting online:** Click **Invite next players**. Oche uses your saved mappings to invite available Autodarts friends and skips you and anyone already in the lobby or awaiting an invite.
+- **Hosting locally:** Click **Go online and invite next players** to convert to a private online lobby first. If Autodarts does not offer conversion, use its **Add Player** menu.
+- **Can’t invite someone?** Use **Lobby tools → Copy lobby link** for players with an Autodarts account, or Autodarts’ **Add Player** to add a guest at your board.
+
+Oche never starts a match.
 
 ### Updating or removing
 
@@ -74,16 +106,17 @@ These are historical model estimates, not observed average checkout lengths or p
 
 ## Privacy and permissions
 
-The only website permissions are:
+Website and extension permissions:
 
 | Permission | Purpose |
 | --- | --- |
 | `https://play.autodarts.com/*` | Observe requests made by the signed-in Autodarts website and locate its Statistics tab. |
-| `https://api.autodarts.com/*` | Read your profile, X01 aggregates, and match history. |
+| `https://api.autodarts.com/*` | Read stats, match history, and lobby and friends data; send invitations only when requested. |
+| `https://api.challonge.com/*` (optional) | Read your tournament history and brackets; create or start tournaments and post scores only when requested. |
 | `webRequest` | Observe the access token already attached to website API requests, without modifying requests. |
 | `storage` | Keep that short-lived token in Chrome's **in-memory `storage.session`**, across background-worker restarts. |
 
-There is no cookies permission, content script, all-sites permission, external-message API, analytics service, or application server. Chart.js is bundled locally; no CDN scripts are loaded.
+An Autodarts-only content script displays the league panel in custom lobbies and passes the user’s invite request to the background worker. It receives neither the Challonge API key nor the Autodarts access token. There is no cookies permission, all-sites permission, external-message API, analytics service, or application server. Chart.js is bundled locally; no CDN scripts are loaded.
 
 Login tokens are held only in Chrome's in-memory `storage.session`; they are never written to the match database, `storage.local`, `storage.sync`, or application files. This token memory clears when Chrome restarts or the extension is disabled, reloaded, updated, or removed. Separately, **the match index and normalized completed-match summaries persist in IndexedDB on this device**, scoped by account. They include match results, personal scoring, opponent identities, and compact finishing counts/transitions, but no raw request headers, credentials, or throw coordinates. Saved summaries survive extension reloads, are invalidated when a match's completion timestamp or normalization version changes, and are removed by **Clear all saved match history** or extension removal. No match data is bundled with a release or uploaded to an application server. Account switches invalidate pending results and clear the displayed account before loading the new one.
 

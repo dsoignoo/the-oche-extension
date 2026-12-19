@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#f6f7f9">
+    <title>The Oche — Tournaments</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./challonge.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to tournaments</a>
+    <aside class="sidebar">
+      <a class="brand" href="./index.html" aria-label="The Oche home">
+        <span class="brand-mark" aria-hidden="true">◎</span>
+        <span>the oche<span class="brand-caption">YOUR PERSONAL SCOREBOARD</span></span>
+      </a>
+      <span class="nav-caption">WORKSPACE</span>
+      <nav aria-label="Oche pages">
+        <a class="nav-link" href="./index.html"><span aria-hidden="true">▦</span> Stats</a>
+        <a class="nav-link active" href="./tournaments.html" aria-current="page"><span aria-hidden="true">◇</span> Tournaments</a>
+      </nav>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div><span class="breadcrumb">Workspace</span><span class="slash">/</span><strong>Tournaments</strong></div>
+      </header>
+      <main id="main">
+        <header class="page-heading">
+          <div>
+            <p class="eyebrow">CHALLONGE · DARTS LEAGUE</p>
+            <h1>Tournaments</h1>
+            <p class="subtitle">Set up your lineup, report finished X01 matches, and track tournament performance. Nothing posts until you confirm.</p>
+          </div>
+        </header>
+        <section class="challonge-panel" aria-labelledby="challonge-title">
+          <h2 id="challonge-title">Active tournament</h2>
+          <form class="challonge-form" id="challonge-load">
+            <label>Tournament URL
+              <input name="tournament" type="url" placeholder="https://challonge.com/your-tournament" required>
+            </label>
+            <label>Organizer API key
+              <input name="key" type="password" autocomplete="off" spellcheck="false">
+            </label>
+            <button class="button" id="challonge-load-matches" type="submit">Load recent matches</button>
+            <button class="button" id="challonge-save-key" type="button">Save key</button>
+            <button class="button" id="challonge-forget-key" type="button" hidden>Remove saved key</button>
+          </form>
+          <p class="challonge-help"><a href="https://challonge.com/settings/developer" target="_blank" rel="noreferrer">Find your Challonge API key ↗</a> · Saved only in this Chrome profile, not synced.</p>
+          <p class="challonge-help" id="challonge-key-status" role="status"></p>
+          <details class="league-tools">
+            <summary>Friends and name mappings</summary>
+            <p>Save each friend once. Use their usual Challonge name for new tournaments and add any alternate spellings below.</p>
+            <div class="challonge-form">
+              <button class="button" type="button" id="league-history">Find past tournaments</button>
+              <label hidden id="league-from-history">Past tournament
+                <select id="league-past"></select>
+              </label>
+              <button class="button" type="button" id="league-import">Read lineup from bracket</button>
+            </div>
+            <fieldset id="league-import-list" hidden>
+              <legend>Import new friends</legend>
+              <div class="league-choices" id="league-imports"></div>
+              <button class="button" type="button" id="league-add-imports">Add selected friends</button>
+            </fieldset>
+            <form id="league-editor" class="challonge-form">
+              <label>Saved friend <select id="league-friends"></select></label>
+              <label>Challonge name <input name="name" maxlength="80" required></label>
+              <label>Autodarts names (one per line) <textarea name="autodarts" rows="2"></textarea></label>
+              <label>Other Challonge names (one per line) <textarea name="aliases" rows="2"></textarea></label>
+              <button class="button" type="submit">Save friend</button>
+              <button class="button" type="button" id="league-remove">Remove friend</button>
+            </form>
+          </details>
+          <details class="league-tools" id="league-new">
+            <summary>Set up a darts tournament</summary>
+            <form id="league-setup">
+              <div class="challonge-form">
+                <label>League name <input name="prefix" maxlength="80" placeholder="Friday Darts League" required></label>
+                <label>Tournament date <input type="date" name="date" required></label>
+                <label>Times each pair plays
+                  <select name="rounds">
+                    <option value="1">1× round robin</option>
+                    <option value="2">2× round robin</option>
+                    <option value="3" selected>3× round robin</option>
+                  </select>
+                </label>
+              </div>
+              <fieldset>
+                <legend>Who’s playing?</legend>
+                <p id="league-empty">Add or import friends above to build your lineup.</p>
+                <div id="league-lineup" class="league-choices"></div>
+              </fieldset>
+              <p id="league-preview"></p>
+              <button class="button primary" id="league-create" type="submit">Create tournament</button>
+            </form>
+            <p id="league-created" hidden>
+              <a id="league-created-link" target="_blank" rel="noreferrer"></a>
+              <button class="button primary" id="league-start" type="button">Start tournament</button>
+            </p>
+          </details>
+          <form class="challonge-form" id="challonge-report" hidden>
+            <label>Autodarts result
+              <select id="challonge-source" required></select>
+            </label>
+            <div class="challonge-form" id="challonge-mapping" hidden>
+              <label>Action
+                <select id="challonge-mode">
+                  <option value="report">Report a new score</option>
+                  <option value="link">Link an existing score for stats</option>
+                </select>
+              </label>
+              <label><span id="challonge-left-name"></span>
+                <select id="challonge-left" required></select>
+              </label>
+              <label><span id="challonge-right-name"></span>
+                <select id="challonge-right" required></select>
+              </label>
+              <label>Challonge fixture
+                <select id="challonge-fixture" required></select>
+              </label>
+              <button class="button" id="challonge-remember" type="button" disabled>Remember these names</button>
+            </div>
+            <p id="challonge-review"></p>
+            <button class="button primary" type="submit" id="challonge-submit" disabled>Confirm and post score</button>
+          </form>
+          <p class="challonge-help" id="challonge-status" role="status" aria-live="polite"></p>
+          <details class="league-tools" id="league-analysis">
+            <summary>Tournament statistics</summary>
+            <p>See match records and progress for the selected bracket, plus darts performance for results reported or linked through Oche.</p>
+            <button id="league-stats" type="button" class="button">Load tournament statistics</button>
+            <p id="league-summary" role="status"></p>
+            <div id="league-stats-wrap" hidden>
+              <table class="league-table">
+                <caption>Player records and measured Autodarts performance</caption>
+                <thead><tr><th scope="col">Player</th><th scope="col">Played</th><th scope="col">W–L–T</th><th scope="col">Remaining</th><th scope="col">Score ±</th><th scope="col">Measured legs</th><th scope="col">3-dart avg</th><th scope="col">Checkout</th><th scope="col">180s</th></tr></thead>
+                <tbody id="league-output"></tbody>
+              </table>
+              <p class="challonge-help">Score ± uses reported Challonge scores. The 3-dart average is weighted by darts thrown; a dash means the metric was not recorded.</p>
+            </div>
+          </details>
+          <p class="challonge-help" id="league-status" role="status" aria-live="polite"></p>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
